@@ -1,0 +1,490 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account and RBAC role assignment for Admin, Manager, Staff, or Customer.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "full_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["admin", "manager", "staff", "customer"] },
+        "branch_id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "staff_code": { "type": "string", "minLength": 0, "maxLength": 40 },
+        "mobile": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "address": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "invite_id": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "is_active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "full_name", "role", "branch_id", "is_active", "createdAt", "updatedAt"]
+    },
+    "StaffInvite": {
+      "title": "StaffInvite",
+      "description": "Admin-provisioned pre-authorization linking a Manager or Staff Google email to a branch and role.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "full_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "staff_code": { "type": "string", "minLength": 2, "maxLength": 40 },
+        "role": { "type": "string", "enum": ["manager", "staff"] },
+        "branch_id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mobile": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "is_active": { "type": "boolean" },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "email", "full_name", "staff_code", "role", "branch_id", "is_active", "created_by", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted Admin UID marker record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "Branch": {
+      "title": "Branch",
+      "description": "Blossom Inn Lodge branch configuration (Dhankawadi 16 rooms, Nahre/Nare 18 rooms + PG).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "enum": ["dhankawadi", "nahre"] },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "tagline": { "type": "string", "minLength": 0, "maxLength": 200 },
+        "address": { "type": "string", "minLength": 4, "maxLength": 300 },
+        "city": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "pincode": { "type": "string", "minLength": 4, "maxLength": 12 },
+        "phone": { "type": "string", "minLength": 7, "maxLength": 25 },
+        "whatsapp": { "type": "string", "minLength": 7, "maxLength": 25 },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "maps_url": { "type": "string", "minLength": 10, "maxLength": 350 },
+        "total_standard_rooms": { "type": "number" },
+        "has_pg": { "type": "boolean" },
+        "is_active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "slug", "name", "address", "city", "pincode", "phone", "whatsapp", "email", "maps_url", "total_standard_rooms", "has_pg", "is_active", "createdAt", "updatedAt"]
+    },
+    "Room": {
+      "title": "Room",
+      "description": "Standard lodge room belonging to a single branch.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branch_id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "room_number": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "floor": { "type": "number" },
+        "room_type": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "is_ac": { "type": "boolean" },
+        "max_guests": { "type": "number" },
+        "status": { "type": "string", "enum": ["available", "occupied", "reserved", "cleaning", "maintenance"] },
+        "amenities": { "type": "array" },
+        "description": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "image_url": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "is_active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branch_id", "room_number", "floor", "room_type", "is_ac", "max_guests", "status", "amenities", "description", "is_active", "createdAt", "updatedAt"]
+    },
+    "PgRoom": {
+      "title": "PgRoom",
+      "description": "Nahre PG room with bounded standard and extra bed definitions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branch_id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "room_number": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "floor": { "type": "number" },
+        "standard_beds_count": { "type": "number" },
+        "max_extra_beds": { "type": "number" },
+        "extra_beds_enabled": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["available", "occupied", "reserved", "cleaning", "maintenance"] },
+        "amenities": { "type": "array" },
+        "beds": { "type": "array" },
+        "image_url": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "is_active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branch_id", "room_number", "floor", "standard_beds_count", "max_extra_beds", "extra_beds_enabled", "status", "amenities", "beds", "is_active", "createdAt", "updatedAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Sensitive guest PII profile restricted to record owner or authorized lodge staff/managers/admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branch_id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "owner_uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "full_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "short_name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "mobile": { "type": "string", "minLength": 7, "maxLength": 20 },
+        "email": { "type": "string", "minLength": 0, "maxLength": 160 },
+        "address": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "aadhaar_last4": { "type": "string", "minLength": 0, "maxLength": 4 },
+        "aadhaar_masked": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branch_id", "owner_uid", "full_name", "short_name", "mobile", "created_by", "createdAt", "updatedAt"]
+    },
+    "Booking": {
+      "title": "Booking",
+      "description": "Atomic lodge or PG reservation record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "booking_code": { "type": "string", "minLength": 4, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branch_id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customer_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customer_uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customer_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "customer_short_name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "customer_mobile": { "type": "string", "minLength": 7, "maxLength": 20 },
+        "booking_type": { "type": "string", "enum": ["three_hour", "full_day", "pg"] },
+        "room_id": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "room_number": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "pg_room_id": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "pg_room_number": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "pg_bed_ids": { "type": "array" },
+        "pg_bed_codes": { "type": "array" },
+        "check_in_at": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "check_out_at": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "guests_count": { "type": "number" },
+        "rooms_count": { "type": "number" },
+        "extra_beds_count": { "type": "number" },
+        "unit_price": { "type": "number" },
+        "extra_bed_unit_price": { "type": "number" },
+        "total_amount": { "type": "number" },
+        "paid_amount": { "type": "number" },
+        "remaining_amount": { "type": "number" },
+        "payment_method": { "type": "string", "enum": ["cash", "upi", "oyo", "other", "online"] },
+        "payment_status": { "type": "string", "enum": ["pending", "partially_paid", "paid", "failed", "refunded"] },
+        "status": { "type": "string", "enum": ["pending", "reserved", "confirmed", "checked_in", "checked_out", "cancelled", "no_show"] },
+        "check_in_status": { "type": "string", "enum": ["not_checked_in", "checked_in"] },
+        "check_out_status": { "type": "string", "enum": ["not_checked_out", "checked_out"] },
+        "special_requests": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "staff_notes": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "source": { "type": "string", "enum": ["online", "staff_desk", "admin"] },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "staff_name": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "lock_id": { "type": "string", "minLength": 0, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "booking_code", "branch_id", "customer_id", "customer_uid", "customer_name",
+        "customer_short_name", "customer_mobile", "booking_type", "check_in_at", "check_out_at",
+        "guests_count", "rooms_count", "extra_beds_count", "unit_price", "extra_bed_unit_price",
+        "total_amount", "paid_amount", "remaining_amount", "payment_method", "payment_status",
+        "status", "check_in_status", "check_out_status", "source", "created_by", "createdAt", "updatedAt"
+      ]
+    },
+    "RoomLock": {
+      "title": "RoomLock",
+      "description": "Non-PII room availability lock preventing duplicate/overlapping room bookings.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "booking_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branch_id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "room_id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slot_key": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "check_in_at": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "check_out_at": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "status": { "type": "string", "enum": ["reserved", "confirmed", "checked_in", "released"] },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "booking_id", "branch_id", "room_id", "slot_key", "check_in_at", "check_out_at", "status", "created_by", "createdAt", "updatedAt"]
+    },
+    "CheckinRecord": {
+      "title": "CheckinRecord",
+      "description": "Guest check-in log entry created atomically during room check-in.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "booking_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "booking_code": { "type": "string", "minLength": 4, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branch_id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "room_id": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "room_number": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "customer_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customer_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "id_verified": { "type": "boolean" },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "checked_in_by": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "checked_in_by_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "booking_id", "booking_code", "branch_id", "customer_id", "customer_name", "id_verified", "checked_in_by", "checked_in_by_name", "createdAt"]
+    },
+    "CheckoutRecord": {
+      "title": "CheckoutRecord",
+      "description": "Guest check-out log entry created atomically during room check-out.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "booking_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "booking_code": { "type": "string", "minLength": 4, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branch_id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "room_id": { "type": "string", "minLength": 0, "maxLength": 64 },
+        "room_number": { "type": "string", "minLength": 0, "maxLength": 20 },
+        "customer_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customer_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "final_settled_amount": { "type": "number" },
+        "room_condition": { "type": "string", "enum": ["clean", "needs_cleaning", "maintenance"] },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "checked_out_by": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "checked_out_by_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "booking_id", "booking_code", "branch_id", "customer_id", "customer_name", "final_settled_amount", "room_condition", "checked_out_by", "checked_out_by_name", "createdAt"]
+    },
+    "PaymentRecord": {
+      "title": "PaymentRecord",
+      "description": "Immutable financial payment entry supporting Cash, UPI, OYO Pay, and Other.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "booking_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "booking_code": { "type": "string", "minLength": 4, "maxLength": 40, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branch_id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customer_uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "amount": { "type": "number" },
+        "method": { "type": "string", "enum": ["cash", "upi", "oyo", "other", "online"] },
+        "status": { "type": "string", "enum": ["pending", "partially_paid", "paid", "failed", "refunded"] },
+        "idempotency_key": { "type": "string", "minLength": 4, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "reference_no": { "type": "string", "minLength": 0, "maxLength": 80 },
+        "is_verified": { "type": "boolean" },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 300 },
+        "recorded_by": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "paid_at": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "booking_id", "booking_code", "branch_id", "customer_uid", "amount", "method", "status", "idempotency_key", "is_verified", "recorded_by", "paid_at", "createdAt"]
+    },
+    "PaymentLock": {
+      "title": "PaymentLock",
+      "description": "Idempotency lock preventing duplicate payment records.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "payment_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "booking_id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branch_id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "payment_id", "booking_id", "branch_id", "created_by", "createdAt"]
+    },
+    "ExpenseRecord": {
+      "title": "ExpenseRecord",
+      "description": "Branch operating expense record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branch_id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["Salaries", "Electricity", "Rent", "Maintenance", "Cleaning", "Internet", "Laundry", "Repairs", "Marketing", "Other"] },
+        "description": { "type": "string", "minLength": 2, "maxLength": 240 },
+        "amount": { "type": "number" },
+        "expense_date": { "type": "string", "minLength": 10, "maxLength": 20 },
+        "payment_method": { "type": "string", "enum": ["cash", "upi", "oyo", "other", "online"] },
+        "recorded_by": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recorded_by_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branch_id", "category", "description", "amount", "expense_date", "payment_method", "recorded_by", "recorded_by_name", "createdAt"]
+    },
+    "DailyReport": {
+      "title": "DailyReport",
+      "description": "Daily financial and occupancy closeout report per branch.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branch_id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branch_name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "report_date": { "type": "string", "minLength": 10, "maxLength": 20 },
+        "total_bookings": { "type": "number" },
+        "total_checkins": { "type": "number" },
+        "total_checkouts": { "type": "number" },
+        "cash_total": { "type": "number" },
+        "upi_total": { "type": "number" },
+        "oyo_total": { "type": "number" },
+        "other_total": { "type": "number" },
+        "total_collected": { "type": "number" },
+        "total_expenses": { "type": "number" },
+        "net_profit": { "type": "number" },
+        "notes": { "type": "string", "minLength": 0, "maxLength": 400 },
+        "generated_by": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "generated_by_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id", "branch_id", "branch_name", "report_date", "total_bookings", "total_checkins",
+        "total_checkouts", "cash_total", "upi_total", "oyo_total", "other_total",
+        "total_collected", "total_expenses", "net_profit", "generated_by", "generated_by_name",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "PricingRule": {
+      "title": "PricingRule",
+      "description": "Branch tariff rule configurable by Admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branch_id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["standard_full_day", "standard_three_hour", "extra_bed", "pg_room", "pg_bed", "pg_extra_bed"] },
+        "label": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "amount": { "type": "number" },
+        "is_enabled": { "type": "boolean" },
+        "updated_at": { "type": "string", "minLength": 10, "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branch_id", "category", "label", "amount", "is_enabled", "updated_at", "updatedAt"]
+    },
+    "PriceHistoryEntry": {
+      "title": "PriceHistoryEntry",
+      "description": "Immutable price change audit trail.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pricing_id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branch_id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "old_price": { "type": "number" },
+        "new_price": { "type": "number" },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "updated_by": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updated_by_name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "pricing_id", "branch_id", "category", "old_price", "new_price", "reason", "updated_by", "updated_by_name", "createdAt"]
+    },
+    "GuestReview": {
+      "title": "GuestReview",
+      "description": "Verified guest stay review.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "branch_id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customer_name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "minLength": 4, "maxLength": 500 },
+        "stay_type": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "is_approved": { "type": "boolean" },
+        "created_by": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "branch_id", "customer_name", "rating", "comment", "stay_type", "is_approved", "created_by", "createdAt"]
+    },
+    "SiteSettings": {
+      "title": "SiteSettings",
+      "description": "Public brand settings managed by Admin.",
+      "type": "object",
+      "properties": {
+        "brandName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "tagline": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "subtext": { "type": "string", "minLength": 2, "maxLength": 260 },
+        "supportEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 160 },
+        "dhankawadiPhone": { "type": "string", "minLength": 7, "maxLength": 25 },
+        "nahrePhone": { "type": "string", "minLength": 7, "maxLength": 25 },
+        "checkInTime": { "type": "string", "minLength": 3, "maxLength": 30 },
+        "checkOutTime": { "type": "string", "minLength": 3, "maxLength": 30 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["brandName", "tagline", "subtext", "supportEmail", "dhankawadiPhone", "nahrePhone", "checkInTime", "checkOutTime", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profiles and RBAC role assignments (Admin, Manager, Staff, Customer)."
+    },
+    "/staff_invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/StaffInvite" },
+      "description": "Admin-provisioned Manager and Staff email invites."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted Admin UID markers."
+    },
+    "/branches/{branchId}": {
+      "schema": { "$ref": "#/entities/Branch" },
+      "description": "Dhankawadi (16 rooms) and Nahre/Nare (18 rooms + PG) branch metadata."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/Room" },
+      "description": "Standard rooms scoped to a specific branch."
+    },
+    "/pg_rooms/{pgRoomId}": {
+      "schema": { "$ref": "#/entities/PgRoom" },
+      "description": "Nahre PG wing rooms and beds."
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Confidential customer PII records."
+    },
+    "/bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/Booking" },
+      "description": "Guest and walk-in room/PG bookings."
+    },
+    "/room_locks/{lockId}": {
+      "schema": { "$ref": "#/entities/RoomLock" },
+      "description": "Non-PII room slot locks preventing duplicate bookings."
+    },
+    "/checkins/{checkinId}": {
+      "schema": { "$ref": "#/entities/CheckinRecord" },
+      "description": "Check-in ledger documents."
+    },
+    "/checkouts/{checkoutId}": {
+      "schema": { "$ref": "#/entities/CheckoutRecord" },
+      "description": "Check-out ledger documents."
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/PaymentRecord" },
+      "description": "Cash, UPI, OYO Pay, and Other payment records."
+    },
+    "/payment_locks/{lockId}": {
+      "schema": { "$ref": "#/entities/PaymentLock" },
+      "description": "Idempotency locks preventing duplicate payment submissions."
+    },
+    "/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/ExpenseRecord" },
+      "description": "Branch operating expense ledger."
+    },
+    "/daily_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/DailyReport" },
+      "description": "Daily financial closeout reports per branch."
+    },
+    "/pricing/{pricingId}": {
+      "schema": { "$ref": "#/entities/PricingRule" },
+      "description": "Branch rate schedules."
+    },
+    "/price_history/{historyId}": {
+      "schema": { "$ref": "#/entities/PriceHistoryEntry" },
+      "description": "Pricing audit history."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/GuestReview" },
+      "description": "Guest stay reviews."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SiteSettings" },
+      "description": "Site configuration document (settings/site)."
+    }
+  }
+}

@@ -1,0 +1,1013 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 1: Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Connection test document (read-only ping)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // =========================================================================
+    // GLOBAL HELPERS (Phase 3 Primitives)
+    // =========================================================================
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && request.auth.token.email == 'mamidwarsir22@gmail.com';
+    }
+
+    function hasAdminMarker() {
+      return isVerified() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function userDocExists() {
+      return isVerified() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || hasAdminMarker() ||
+        (userDocExists() && userDoc().role == 'admin' && userDoc().is_active == true);
+    }
+
+    function isManager() {
+      return isVerified() && userDocExists() && userDoc().role == 'manager' && userDoc().is_active == true;
+    }
+
+    function isStaff() {
+      return isVerified() && userDocExists() && userDoc().role == 'staff' && userDoc().is_active == true;
+    }
+
+    function isManagerOrAdmin() {
+      return isAdmin() || isManager();
+    }
+
+    function isStaffOrAbove() {
+      return isAdmin() || isManager() || isStaff();
+    }
+
+    function assignedBranchId() {
+      return userDoc().branch_id;
+    }
+
+    function canAccessBranch(branchId) {
+      return isAdmin() ||
+        (isManager() && (assignedBranchId() == 'all' || assignedBranchId() == branchId)) ||
+        (isStaff() && assignedBranchId() == branchId);
+    }
+
+    function isValidOptionalString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isValidStringList(listVal, maxItems, maxItemLen) {
+      return listVal is list && listVal.size() <= maxItems && (
+        listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= maxItemLen)
+      );
+    }
+
+    // =========================================================================
+    // VALIDATION BLUEPRINTS (Pillar 2: Anti-Update-Gap)
+    // Synchronized strictly with firebase-blueprint.json bounds & patterns
+    // =========================================================================
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'full_name', 'role', 'branch_id', 'is_active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'full_name', 'role', 'branch_id', 'staff_code', 'mobile', 'address', 'invite_id', 'is_active', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.full_name is string && data.full_name.size() >= 1 && data.full_name.size() <= 120
+        && data.role in ['admin', 'manager', 'staff', 'customer']
+        && isValidId(data.branch_id) && data.branch_id.size() <= 64
+        && isValidOptionalString(data, 'staff_code', 40)
+        && isValidOptionalString(data, 'mobile', 20)
+        && isValidOptionalString(data, 'address', 300)
+        && isValidOptionalString(data, 'invite_id', 128)
+        && data.is_active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStaffInvite(data) {
+      return data.keys().hasAll(['id', 'email', 'full_name', 'staff_code', 'role', 'branch_id', 'is_active', 'created_by', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'email', 'full_name', 'staff_code', 'role', 'branch_id', 'mobile', 'is_active', 'created_by', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.full_name is string && data.full_name.size() >= 1 && data.full_name.size() <= 120
+        && data.staff_code is string && data.staff_code.size() >= 2 && data.staff_code.size() <= 40
+        && data.role in ['manager', 'staff']
+        && isValidId(data.branch_id) && data.branch_id.size() <= 64
+        && isValidOptionalString(data, 'mobile', 20)
+        && data.is_active is bool
+        && isValidId(data.created_by)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.createdAt is timestamp;
+    }
+
+    function isValidBranch(data) {
+      return data.keys().hasAll(['id', 'slug', 'name', 'address', 'city', 'pincode', 'phone', 'whatsapp', 'email', 'maps_url', 'total_standard_rooms', 'has_pg', 'is_active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'slug', 'name', 'tagline', 'address', 'city', 'pincode', 'phone', 'whatsapp', 'email', 'maps_url', 'total_standard_rooms', 'has_pg', 'is_active', 'createdAt', 'updatedAt'])
+        && isValidId(data.id) && data.id.size() <= 64
+        && data.slug in ['dhankawadi', 'nahre']
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && isValidOptionalString(data, 'tagline', 200)
+        && data.address is string && data.address.size() >= 4 && data.address.size() <= 300
+        && data.city is string && data.city.size() >= 2 && data.city.size() <= 60
+        && data.pincode is string && data.pincode.size() >= 4 && data.pincode.size() <= 12
+        && data.phone is string && data.phone.size() >= 7 && data.phone.size() <= 25
+        && data.whatsapp is string && data.whatsapp.size() >= 7 && data.whatsapp.size() <= 25
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.maps_url is string && data.maps_url.size() >= 10 && data.maps_url.size() <= 350
+        && data.total_standard_rooms is number && data.total_standard_rooms >= 1 && data.total_standard_rooms <= 200
+        && data.has_pg is bool
+        && data.is_active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoom(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'room_number', 'floor', 'room_type', 'is_ac', 'max_guests', 'status', 'amenities', 'description', 'is_active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'branch_id', 'room_number', 'floor', 'room_type', 'is_ac', 'max_guests', 'status', 'amenities', 'description', 'image_url', 'is_active', 'createdAt', 'updatedAt'])
+        && isValidId(data.id) && data.id.size() <= 64
+        && isValidId(data.branch_id) && data.branch_id.size() <= 64
+        && data.room_number is string && data.room_number.size() >= 1 && data.room_number.size() <= 20
+        && data.floor is number && data.floor >= 0 && data.floor <= 20
+        && data.room_type is string && data.room_type.size() >= 2 && data.room_type.size() <= 80
+        && data.is_ac is bool
+        && data.max_guests is number && data.max_guests >= 1 && data.max_guests <= 10
+        && data.status in ['available', 'occupied', 'reserved', 'cleaning', 'maintenance']
+        && isValidStringList(data.amenities, 15, 60)
+        && data.description is string && data.description.size() <= 400
+        && isValidOptionalString(data, 'image_url', 300)
+        && data.is_active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPgRoom(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'room_number', 'floor', 'standard_beds_count', 'max_extra_beds', 'extra_beds_enabled', 'status', 'amenities', 'beds', 'is_active', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'branch_id', 'room_number', 'floor', 'standard_beds_count', 'max_extra_beds', 'extra_beds_enabled', 'status', 'amenities', 'beds', 'image_url', 'is_active', 'createdAt', 'updatedAt'])
+        && isValidId(data.id) && data.id.size() <= 64
+        && isValidId(data.branch_id) && data.branch_id.size() <= 64
+        && data.room_number is string && data.room_number.size() >= 1 && data.room_number.size() <= 20
+        && data.floor is number && data.floor >= 0 && data.floor <= 20
+        && data.standard_beds_count is number && data.standard_beds_count >= 1 && data.standard_beds_count <= 10
+        && data.max_extra_beds is number && data.max_extra_beds >= 0 && data.max_extra_beds <= 5
+        && data.extra_beds_enabled is bool
+        && data.status in ['available', 'occupied', 'reserved', 'cleaning', 'maintenance']
+        && isValidStringList(data.amenities, 15, 60)
+        && data.beds is list && data.beds.size() <= 10
+        && (data.beds.size() == 0 || (data.beds[0] is map && data.beds[0].id is string))
+        && isValidOptionalString(data, 'image_url', 300)
+        && data.is_active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'owner_uid', 'full_name', 'short_name', 'mobile', 'created_by', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'branch_id', 'owner_uid', 'full_name', 'short_name', 'mobile', 'email', 'address', 'aadhaar_last4', 'aadhaar_masked', 'created_by', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.branch_id) && data.branch_id.size() <= 64
+        && isValidId(data.owner_uid)
+        && data.full_name is string && data.full_name.size() >= 1 && data.full_name.size() <= 120
+        && data.short_name is string && data.short_name.size() >= 1 && data.short_name.size() <= 60
+        && data.mobile is string && data.mobile.size() >= 7 && data.mobile.size() <= 20
+        && isValidOptionalString(data, 'email', 160)
+        && isValidOptionalString(data, 'address', 300)
+        && isValidOptionalString(data, 'aadhaar_last4', 4)
+        && isValidOptionalString(data, 'aadhaar_masked', 20)
+        && isValidId(data.created_by)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBooking(data) {
+      return data.keys().hasAll([
+          'id', 'booking_code', 'branch_id', 'customer_id', 'customer_uid', 'customer_name',
+          'customer_short_name', 'customer_mobile', 'booking_type', 'check_in_at', 'check_out_at',
+          'guests_count', 'rooms_count', 'extra_beds_count', 'unit_price', 'extra_bed_unit_price',
+          'total_amount', 'paid_amount', 'remaining_amount', 'payment_method', 'payment_status',
+          'status', 'check_in_status', 'check_out_status', 'source', 'created_by', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'booking_code', 'branch_id', 'customer_id', 'customer_uid', 'customer_name',
+          'customer_short_name', 'customer_mobile', 'booking_type', 'room_id', 'room_number',
+          'pg_room_id', 'pg_room_number', 'pg_bed_ids', 'pg_bed_codes', 'check_in_at', 'check_out_at',
+          'guests_count', 'rooms_count', 'extra_beds_count', 'unit_price', 'extra_bed_unit_price',
+          'total_amount', 'paid_amount', 'remaining_amount', 'payment_method', 'payment_status',
+          'status', 'check_in_status', 'check_out_status', 'special_requests', 'staff_notes',
+          'source', 'created_by', 'staff_name', 'lock_id', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.booking_code) && data.booking_code.size() >= 4 && data.booking_code.size() <= 40
+        && isValidId(data.branch_id) && data.branch_id.size() <= 64
+        && isValidId(data.customer_id)
+        && isValidId(data.customer_uid)
+        && data.customer_name is string && data.customer_name.size() >= 1 && data.customer_name.size() <= 120
+        && data.customer_short_name is string && data.customer_short_name.size() >= 1 && data.customer_short_name.size() <= 60
+        && data.customer_mobile is string && data.customer_mobile.size() >= 7 && data.customer_mobile.size() <= 20
+        && data.booking_type in ['three_hour', 'full_day', 'pg']
+        && isValidOptionalString(data, 'room_id', 64)
+        && isValidOptionalString(data, 'room_number', 20)
+        && isValidOptionalString(data, 'pg_room_id', 64)
+        && isValidOptionalString(data, 'pg_room_number', 20)
+        && (!('pg_bed_ids' in data) || isValidStringList(data.pg_bed_ids, 6, 64))
+        && (!('pg_bed_codes' in data) || isValidStringList(data.pg_bed_codes, 6, 40))
+        && data.check_in_at is string && data.check_in_at.size() >= 10 && data.check_in_at.size() <= 40
+        && data.check_out_at is string && data.check_out_at.size() >= 10 && data.check_out_at.size() <= 40
+        && data.guests_count is number && data.guests_count >= 1 && data.guests_count <= 20
+        && data.rooms_count is number && data.rooms_count >= 1 && data.rooms_count <= 10
+        && data.extra_beds_count is number && data.extra_beds_count >= 0 && data.extra_beds_count <= 5
+        && data.unit_price is number && data.unit_price >= 0 && data.unit_price <= 200000
+        && data.extra_bed_unit_price is number && data.extra_bed_unit_price >= 0 && data.extra_bed_unit_price <= 50000
+        && data.total_amount is number && data.total_amount >= 0 && data.total_amount <= 1000000
+        && data.paid_amount is number && data.paid_amount >= 0 && data.paid_amount <= data.total_amount + 1
+        && data.remaining_amount is number && data.remaining_amount >= 0 && data.remaining_amount <= 1000000
+        && data.payment_method in ['cash', 'upi', 'oyo', 'other', 'online']
+        && data.payment_status in ['pending', 'partially_paid', 'paid', 'failed', 'refunded']
+        && data.status in ['pending', 'reserved', 'confirmed', 'checked_in', 'checked_out', 'cancelled', 'no_show']
+        && data.check_in_status in ['not_checked_in', 'checked_in']
+        && data.check_out_status in ['not_checked_out', 'checked_out']
+        && isValidOptionalString(data, 'special_requests', 400)
+        && isValidOptionalString(data, 'staff_notes', 400)
+        && data.source in ['online', 'staff_desk', 'admin']
+        && isValidId(data.created_by)
+        && isValidOptionalString(data, 'staff_name', 120)
+        && isValidOptionalString(data, 'lock_id', 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomLock(data) {
+      return data.keys().hasAll(['id', 'booking_id', 'branch_id', 'room_id', 'slot_key', 'check_in_at', 'check_out_at', 'status', 'created_by', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'booking_id', 'branch_id', 'room_id', 'slot_key', 'check_in_at', 'check_out_at', 'status', 'created_by', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.booking_id)
+        && isValidId(data.branch_id) && data.branch_id.size() <= 64
+        && isValidId(data.room_id) && data.room_id.size() <= 64
+        && data.slot_key is string && data.slot_key.size() >= 1 && data.slot_key.size() <= 100
+        && data.check_in_at is string && data.check_in_at.size() >= 10 && data.check_in_at.size() <= 40
+        && data.check_out_at is string && data.check_out_at.size() >= 10 && data.check_out_at.size() <= 40
+        && data.status in ['reserved', 'confirmed', 'checked_in', 'released']
+        && isValidId(data.created_by)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCheckin(data) {
+      return data.keys().hasAll(['id', 'booking_id', 'booking_code', 'branch_id', 'customer_id', 'customer_name', 'id_verified', 'checked_in_by', 'checked_in_by_name', 'createdAt'])
+        && data.keys().hasOnly(['id', 'booking_id', 'booking_code', 'branch_id', 'room_id', 'room_number', 'customer_id', 'customer_name', 'id_verified', 'notes', 'checked_in_by', 'checked_in_by_name', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.booking_id)
+        && isValidId(data.booking_code) && data.booking_code.size() >= 4 && data.booking_code.size() <= 40
+        && isValidId(data.branch_id) && data.branch_id.size() <= 64
+        && isValidOptionalString(data, 'room_id', 64)
+        && isValidOptionalString(data, 'room_number', 20)
+        && isValidId(data.customer_id)
+        && data.customer_name is string && data.customer_name.size() >= 1 && data.customer_name.size() <= 120
+        && data.id_verified is bool
+        && isValidOptionalString(data, 'notes', 300)
+        && isValidId(data.checked_in_by)
+        && data.checked_in_by_name is string && data.checked_in_by_name.size() >= 1 && data.checked_in_by_name.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isValidCheckout(data) {
+      return data.keys().hasAll(['id', 'booking_id', 'booking_code', 'branch_id', 'customer_id', 'customer_name', 'final_settled_amount', 'room_condition', 'checked_out_by', 'checked_out_by_name', 'createdAt'])
+        && data.keys().hasOnly(['id', 'booking_id', 'booking_code', 'branch_id', 'room_id', 'room_number', 'customer_id', 'customer_name', 'final_settled_amount', 'room_condition', 'notes', 'checked_out_by', 'checked_out_by_name', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.booking_id)
+        && isValidId(data.booking_code) && data.booking_code.size() >= 4 && data.booking_code.size() <= 40
+        && isValidId(data.branch_id) && data.branch_id.size() <= 64
+        && isValidOptionalString(data, 'room_id', 64)
+        && isValidOptionalString(data, 'room_number', 20)
+        && isValidId(data.customer_id)
+        && data.customer_name is string && data.customer_name.size() >= 1 && data.customer_name.size() <= 120
+        && data.final_settled_amount is number && data.final_settled_amount >= 0 && data.final_settled_amount <= 1000000
+        && data.room_condition in ['clean', 'needs_cleaning', 'maintenance']
+        && isValidOptionalString(data, 'notes', 300)
+        && isValidId(data.checked_out_by)
+        && data.checked_out_by_name is string && data.checked_out_by_name.size() >= 1 && data.checked_out_by_name.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll(['id', 'booking_id', 'booking_code', 'branch_id', 'customer_uid', 'amount', 'method', 'status', 'idempotency_key', 'is_verified', 'recorded_by', 'paid_at', 'createdAt'])
+        && data.keys().hasOnly(['id', 'booking_id', 'booking_code', 'branch_id', 'customer_uid', 'amount', 'method', 'status', 'idempotency_key', 'reference_no', 'is_verified', 'notes', 'recorded_by', 'paid_at', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.booking_id)
+        && isValidId(data.booking_code) && data.booking_code.size() >= 4 && data.booking_code.size() <= 40
+        && isValidId(data.branch_id) && data.branch_id.size() <= 64
+        && isValidId(data.customer_uid)
+        && data.amount is number && data.amount > 0 && data.amount <= 1000000
+        && data.method in ['cash', 'upi', 'oyo', 'other', 'online']
+        && data.status in ['pending', 'partially_paid', 'paid', 'failed', 'refunded']
+        && isValidId(data.idempotency_key)
+        && isValidOptionalString(data, 'reference_no', 80)
+        && data.is_verified is bool
+        && isValidOptionalString(data, 'notes', 300)
+        && isValidId(data.recorded_by)
+        && data.paid_at is string && data.paid_at.size() >= 10 && data.paid_at.size() <= 40
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPaymentLock(data) {
+      return data.keys().hasAll(['id', 'payment_id', 'booking_id', 'branch_id', 'created_by', 'createdAt'])
+        && data.keys().hasOnly(['id', 'payment_id', 'booking_id', 'branch_id', 'created_by', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.payment_id)
+        && isValidId(data.booking_id)
+        && isValidId(data.branch_id) && data.branch_id.size() <= 64
+        && isValidId(data.created_by)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidExpense(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'category', 'description', 'amount', 'expense_date', 'payment_method', 'recorded_by', 'recorded_by_name', 'createdAt'])
+        && data.keys().hasOnly(['id', 'branch_id', 'category', 'description', 'amount', 'expense_date', 'payment_method', 'recorded_by', 'recorded_by_name', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.branch_id) && data.branch_id.size() <= 64
+        && data.category in ['Salaries', 'Electricity', 'Rent', 'Maintenance', 'Cleaning', 'Internet', 'Laundry', 'Repairs', 'Marketing', 'Other']
+        && data.description is string && data.description.size() >= 2 && data.description.size() <= 240
+        && data.amount is number && data.amount > 0 && data.amount <= 2000000
+        && data.expense_date is string && data.expense_date.size() >= 10 && data.expense_date.size() <= 20
+        && data.payment_method in ['cash', 'upi', 'oyo', 'other', 'online']
+        && isValidId(data.recorded_by)
+        && data.recorded_by_name is string && data.recorded_by_name.size() >= 1 && data.recorded_by_name.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isValidDailyReport(data) {
+      return data.keys().hasAll([
+          'id', 'branch_id', 'branch_name', 'report_date', 'total_bookings', 'total_checkins',
+          'total_checkouts', 'cash_total', 'upi_total', 'oyo_total', 'other_total',
+          'total_collected', 'total_expenses', 'net_profit', 'generated_by', 'generated_by_name',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'branch_id', 'branch_name', 'report_date', 'total_bookings', 'total_checkins',
+          'total_checkouts', 'cash_total', 'upi_total', 'oyo_total', 'other_total',
+          'total_collected', 'total_expenses', 'net_profit', 'notes', 'generated_by', 'generated_by_name',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.branch_id) && data.branch_id.size() <= 64
+        && data.branch_name is string && data.branch_name.size() >= 2 && data.branch_name.size() <= 120
+        && data.report_date is string && data.report_date.size() >= 10 && data.report_date.size() <= 20
+        && data.total_bookings is number && data.total_bookings >= 0
+        && data.total_checkins is number && data.total_checkins >= 0
+        && data.total_checkouts is number && data.total_checkouts >= 0
+        && data.cash_total is number && data.cash_total >= 0
+        && data.upi_total is number && data.upi_total >= 0
+        && data.oyo_total is number && data.oyo_total >= 0
+        && data.other_total is number && data.other_total >= 0
+        && data.total_collected is number && data.total_collected >= 0
+        && data.total_expenses is number && data.total_expenses >= 0
+        && data.net_profit is number
+        && isValidOptionalString(data, 'notes', 400)
+        && isValidId(data.generated_by)
+        && data.generated_by_name is string && data.generated_by_name.size() >= 1 && data.generated_by_name.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPricing(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'category', 'label', 'amount', 'is_enabled', 'updated_at', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'branch_id', 'category', 'label', 'amount', 'is_enabled', 'updated_at', 'updatedAt'])
+        && isValidId(data.id) && data.id.size() <= 64
+        && isValidId(data.branch_id) && data.branch_id.size() <= 64
+        && data.category in ['standard_full_day', 'standard_three_hour', 'extra_bed', 'pg_room', 'pg_bed', 'pg_extra_bed']
+        && data.label is string && data.label.size() >= 2 && data.label.size() <= 120
+        && data.amount is number && data.amount >= 0 && data.amount <= 500000
+        && data.is_enabled is bool
+        && data.updated_at is string && data.updated_at.size() >= 10 && data.updated_at.size() <= 40
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPriceHistory(data) {
+      return data.keys().hasAll(['id', 'pricing_id', 'branch_id', 'category', 'old_price', 'new_price', 'reason', 'updated_by', 'updated_by_name', 'createdAt'])
+        && data.keys().hasOnly(['id', 'pricing_id', 'branch_id', 'category', 'old_price', 'new_price', 'reason', 'updated_by', 'updated_by_name', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.pricing_id) && data.pricing_id.size() <= 64
+        && isValidId(data.branch_id) && data.branch_id.size() <= 64
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 60
+        && data.old_price is number && data.old_price >= 0
+        && data.new_price is number && data.new_price >= 0
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 240
+        && isValidId(data.updated_by)
+        && data.updated_by_name is string && data.updated_by_name.size() >= 1 && data.updated_by_name.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll(['id', 'branch_id', 'customer_name', 'rating', 'comment', 'stay_type', 'is_approved', 'created_by', 'createdAt'])
+        && data.keys().hasOnly(['id', 'branch_id', 'customer_name', 'rating', 'comment', 'stay_type', 'is_approved', 'created_by', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.branch_id) && data.branch_id.size() <= 64
+        && data.customer_name is string && data.customer_name.size() >= 2 && data.customer_name.size() <= 80
+        && data.rating is number && data.rating >= 1 && data.rating <= 5
+        && data.comment is string && data.comment.size() >= 4 && data.comment.size() <= 500
+        && data.stay_type is string && data.stay_type.size() >= 2 && data.stay_type.size() <= 60
+        && data.is_approved is bool
+        && isValidId(data.created_by)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['brandName', 'tagline', 'subtext', 'supportEmail', 'dhankawadiPhone', 'nahrePhone', 'checkInTime', 'checkOutTime', 'updatedAt'])
+        && data.keys().hasOnly(['brandName', 'tagline', 'subtext', 'supportEmail', 'dhankawadiPhone', 'nahrePhone', 'checkInTime', 'checkOutTime', 'updatedAt'])
+        && data.brandName is string && data.brandName.size() >= 2 && data.brandName.size() <= 100
+        && data.tagline is string && data.tagline.size() >= 2 && data.tagline.size() <= 200
+        && data.subtext is string && data.subtext.size() >= 2 && data.subtext.size() <= 260
+        && data.supportEmail is string && data.supportEmail.size() >= 3 && data.supportEmail.size() <= 160
+        && data.dhankawadiPhone is string && data.dhankawadiPhone.size() >= 7 && data.dhankawadiPhone.size() <= 25
+        && data.nahrePhone is string && data.nahrePhone.size() >= 7 && data.nahrePhone.size() <= 25
+        && data.checkInTime is string && data.checkInTime.size() >= 3 && data.checkInTime.size() <= 30
+        && data.checkOutTime is string && data.checkOutTime.size() >= 3 && data.checkOutTime.size() <= 30
+        && data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // COLLECTION RULES
+    // =========================================================================
+
+    // 1. ADMINS
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isBootstrappedAdmin() || request.auth.uid == adminId || isAdmin());
+      allow list: if false;
+      allow create: if isValidId(adminId)
+        && isValidAdminRecord(incoming())
+        && incoming().uid == adminId
+        && incoming().createdAt == request.time
+        && (isBootstrappedAdmin() || isAdmin());
+      allow update, delete: if false;
+    }
+
+    // 2. STAFF INVITES (Admin provisions Manager & Staff Google emails)
+    match /staff_invites/{inviteId} {
+      allow get: if isValidId(inviteId) && (isAdmin() || (isVerified() && (resource == null || existing().email == request.auth.token.email)));
+      allow list: if isAdmin() || (isVerified() && existing().email == request.auth.token.email);
+      allow create: if isValidId(inviteId)
+        && isAdmin()
+        && isValidStaffInvite(incoming())
+        && incoming().id == inviteId
+        && incoming().created_by == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(inviteId)
+        && isAdmin()
+        && isValidStaffInvite(incoming())
+        && incoming().id == existing().id
+        && incoming().created_by == existing().created_by
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(inviteId) && isAdmin();
+    }
+
+    // 3. USERS (PII isolated; prevent role self-escalation)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (
+        isAdmin() ||
+        (isVerified() && request.auth.uid == userId) ||
+        (isManager() && (assignedBranchId() == 'all' || existing().branch_id == assignedBranchId()))
+      );
+      allow list: if isAdmin() || (isManager() && existing().branch_id == assignedBranchId());
+
+      allow create: if isValidId(userId)
+        && isVerified()
+        && isValidUser(incoming())
+        && incoming().uid == userId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            request.auth.uid == userId &&
+            incoming().email == request.auth.token.email &&
+            incoming().is_active == true &&
+            (
+              (incoming().role == 'customer' && incoming().branch_id == 'public') ||
+              (
+                'invite_id' in incoming() &&
+                incoming().invite_id is string &&
+                isValidId(incoming().invite_id) &&
+                exists(/databases/$(database)/documents/staff_invites/$(incoming().invite_id)) &&
+                get(/databases/$(database)/documents/staff_invites/$(incoming().invite_id)).data.email == request.auth.token.email &&
+                get(/databases/$(database)/documents/staff_invites/$(incoming().invite_id)).data.is_active == true &&
+                incoming().role == get(/databases/$(database)/documents/staff_invites/$(incoming().invite_id)).data.role &&
+                incoming().branch_id == get(/databases/$(database)/documents/staff_invites/$(incoming().invite_id)).data.branch_id
+              )
+            )
+          )
+        );
+
+      allow update: if isValidId(userId)
+        && isVerified()
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            request.auth.uid == userId &&
+            incoming().role == existing().role &&
+            incoming().branch_id == existing().branch_id &&
+            incoming().is_active == existing().is_active &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['full_name', 'mobile', 'address', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin() && userId != request.auth.uid;
+    }
+
+    // 4. BRANCHES (Public non-PII active catalog; Admin writes)
+    match /branches/{branchId} {
+      allow get: if isValidId(branchId) && (existing().is_active == true || isStaffOrAbove());
+      allow list: if existing().is_active == true || isStaffOrAbove();
+      allow create: if isValidId(branchId)
+        && isAdmin()
+        && isValidBranch(incoming())
+        && incoming().id == branchId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(branchId)
+        && isAdmin()
+        && isValidBranch(incoming())
+        && incoming().id == existing().id
+        && incoming().slug == existing().slug
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // 5. ROOMS (Public non-PII active catalog; Staff/Manager/Admin status transitions)
+    match /rooms/{roomId} {
+      allow get: if isValidId(roomId) && (existing().is_active == true || isStaffOrAbove());
+      allow list: if existing().is_active == true || isStaffOrAbove();
+      allow create: if isValidId(roomId)
+        && isAdmin()
+        && isValidRoom(incoming())
+        && incoming().id == roomId
+        && exists(/databases/$(database)/documents/branches/$(incoming().branch_id))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(roomId)
+        && isValidRoom(incoming())
+        && incoming().id == existing().id
+        && incoming().branch_id == existing().branch_id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            canAccessBranch(existing().branch_id) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // 6. PG ROOMS (Public non-PII active catalog; Admin/Manager updates)
+    match /pg_rooms/{pgRoomId} {
+      allow get: if isValidId(pgRoomId) && (existing().is_active == true || isStaffOrAbove());
+      allow list: if existing().is_active == true || isStaffOrAbove();
+      allow create: if isValidId(pgRoomId)
+        && isAdmin()
+        && isValidPgRoom(incoming())
+        && incoming().id == pgRoomId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(pgRoomId)
+        && isValidPgRoom(incoming())
+        && incoming().id == existing().id
+        && incoming().branch_id == existing().branch_id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (canAccessBranch(existing().branch_id) && incoming().diff(existing()).affectedKeys().hasOnly(['beds', 'status', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    // 7. CUSTOMERS (Strict PII Isolation: Owner, Branch Staff, Manager, Admin only)
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId) && isVerified() && (
+        existing().owner_uid == request.auth.uid ||
+        canAccessBranch(existing().branch_id)
+      );
+      allow list: if isVerified() && (
+        existing().owner_uid == request.auth.uid ||
+        isAdmin() ||
+        (isManager() && (assignedBranchId() == 'all' || existing().branch_id == assignedBranchId())) ||
+        (isStaff() && existing().branch_id == assignedBranchId())
+      );
+      allow create: if isValidId(customerId)
+        && isVerified()
+        && isValidCustomer(incoming())
+        && incoming().id == customerId
+        && incoming().created_by == request.auth.uid
+        && exists(/databases/$(database)/documents/branches/$(incoming().branch_id))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          canAccessBranch(incoming().branch_id) ||
+          incoming().owner_uid == request.auth.uid
+        );
+      allow update: if isValidId(customerId)
+        && isVerified()
+        && isValidCustomer(incoming())
+        && incoming().id == existing().id
+        && incoming().branch_id == existing().branch_id
+        && incoming().owner_uid == existing().owner_uid
+        && incoming().created_by == existing().created_by
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isManager() && canAccessBranch(existing().branch_id))
+        );
+      allow delete: if isValidId(customerId) && isAdmin();
+    }
+
+    // 8. ROOM LOCKS (Non-PII availability & duplicate booking prevention)
+    match /room_locks/{lockId} {
+      allow get: if isValidId(lockId) && (resource == null || existing().status in ['reserved', 'confirmed', 'checked_in'] || isStaffOrAbove());
+      allow list: if existing().status in ['reserved', 'confirmed', 'checked_in'] || isStaffOrAbove();
+      allow create: if isValidId(lockId)
+        && isVerified()
+        && isValidRoomLock(incoming())
+        && incoming().id == lockId
+        && incoming().created_by == request.auth.uid
+        && (
+          exists(/databases/$(database)/documents/rooms/$(incoming().room_id)) ||
+          exists(/databases/$(database)/documents/pg_rooms/$(incoming().room_id))
+        )
+        && existsAfter(/databases/$(database)/documents/bookings/$(incoming().booking_id))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(lockId)
+        && isVerified()
+        && isValidRoomLock(incoming())
+        && incoming().id == existing().id
+        && incoming().booking_id == existing().booking_id
+        && incoming().branch_id == existing().branch_id
+        && incoming().room_id == existing().room_id
+        && incoming().slot_key == existing().slot_key
+        && incoming().created_by == existing().created_by
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (canAccessBranch(existing().branch_id) && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (
+            existing().created_by == request.auth.uid &&
+            existing().status in ['reserved', 'confirmed'] &&
+            incoming().status == 'released' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+    }
+
+    // 9. BOOKINGS (PII + financial isolation, atomic lock requirement, terminal state locking)
+    match /bookings/{bookingId} {
+      allow get: if isValidId(bookingId) && isVerified() && (
+        existing().customer_uid == request.auth.uid ||
+        canAccessBranch(existing().branch_id)
+      );
+      allow list: if isVerified() && (
+        existing().customer_uid == request.auth.uid ||
+        isAdmin() ||
+        (isManager() && (assignedBranchId() == 'all' || existing().branch_id == assignedBranchId())) ||
+        (isStaff() && existing().branch_id == assignedBranchId())
+      );
+
+      allow create: if isValidId(bookingId)
+        && isVerified()
+        && isValidBooking(incoming())
+        && incoming().id == bookingId
+        && incoming().created_by == request.auth.uid
+        && exists(/databases/$(database)/documents/branches/$(incoming().branch_id))
+        && existsAfter(/databases/$(database)/documents/customers/$(incoming().customer_id))
+        && (
+          incoming().booking_type == 'pg' ||
+          (
+            'lock_id' in incoming() &&
+            incoming().lock_id is string &&
+            isValidId(incoming().lock_id) &&
+            existsAfter(/databases/$(database)/documents/room_locks/$(incoming().lock_id))
+          )
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          canAccessBranch(incoming().branch_id) ||
+          (incoming().customer_uid == request.auth.uid && incoming().source == 'online')
+        );
+
+      allow update: if isValidId(bookingId)
+        && isVerified()
+        && isValidBooking(incoming())
+        && incoming().id == existing().id
+        && incoming().booking_code == existing().booking_code
+        && incoming().branch_id == existing().branch_id
+        && incoming().customer_id == existing().customer_id
+        && incoming().customer_uid == existing().customer_uid
+        && incoming().created_by == existing().created_by
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            // Terminal State Locking for non-admins
+            !(existing().status in ['checked_out', 'cancelled', 'no_show']) &&
+            (
+              // Action 1: Staff/Manager Check-In
+              (
+                canAccessBranch(existing().branch_id) &&
+                existing().status in ['reserved', 'confirmed'] &&
+                incoming().status == 'checked_in' &&
+                incoming().check_in_status == 'checked_in' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'check_in_status', 'updatedAt'])
+              ) ||
+              // Action 2: Staff/Manager Check-Out
+              (
+                canAccessBranch(existing().branch_id) &&
+                existing().status == 'checked_in' &&
+                incoming().status == 'checked_out' &&
+                incoming().check_out_status == 'checked_out' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'check_out_status', 'updatedAt'])
+              ) ||
+              // Action 3: Staff/Manager Payment Settlement Update
+              (
+                canAccessBranch(existing().branch_id) &&
+                incoming().paid_amount >= existing().paid_amount &&
+                incoming().paid_amount <= existing().total_amount &&
+                incoming().remaining_amount == existing().total_amount - incoming().paid_amount &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['paid_amount', 'remaining_amount', 'payment_status', 'payment_method', 'updatedAt'])
+              ) ||
+              // Action 4: Customer Online Cancellation (only before check-in)
+              (
+                existing().customer_uid == request.auth.uid &&
+                existing().check_in_status == 'not_checked_in' &&
+                incoming().status == 'cancelled' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+              ) ||
+              // Action 5: Manager Cancel / Notes Update
+              (
+                isManager() &&
+                canAccessBranch(existing().branch_id) &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'staff_notes', 'updatedAt'])
+              )
+            )
+          )
+        );
+
+      allow delete: if isValidId(bookingId) && isAdmin();
+    }
+
+    // 10. CHECKINS (Append-only operational ledger)
+    match /checkins/{checkinId} {
+      allow get: if isValidId(checkinId) && isVerified() && canAccessBranch(existing().branch_id);
+      allow list: if isVerified() && (
+        isAdmin() ||
+        (isManager() && (assignedBranchId() == 'all' || existing().branch_id == assignedBranchId())) ||
+        (isStaff() && existing().branch_id == assignedBranchId())
+      );
+      allow create: if isValidId(checkinId)
+        && isVerified()
+        && isValidCheckin(incoming())
+        && incoming().id == checkinId
+        && incoming().checked_in_by == request.auth.uid
+        && canAccessBranch(incoming().branch_id)
+        && exists(/databases/$(database)/documents/bookings/$(incoming().booking_id))
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(checkinId) && isAdmin();
+    }
+
+    // 11. CHECKOUTS (Append-only operational ledger)
+    match /checkouts/{checkoutId} {
+      allow get: if isValidId(checkoutId) && isVerified() && canAccessBranch(existing().branch_id);
+      allow list: if isVerified() && (
+        isAdmin() ||
+        (isManager() && (assignedBranchId() == 'all' || existing().branch_id == assignedBranchId())) ||
+        (isStaff() && existing().branch_id == assignedBranchId())
+      );
+      allow create: if isValidId(checkoutId)
+        && isVerified()
+        && isValidCheckout(incoming())
+        && incoming().id == checkoutId
+        && incoming().checked_out_by == request.auth.uid
+        && canAccessBranch(incoming().branch_id)
+        && exists(/databases/$(database)/documents/bookings/$(incoming().booking_id))
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(checkoutId) && isAdmin();
+    }
+
+    // 12. PAYMENT LOCKS (Idempotency guard preventing duplicate payment records)
+    match /payment_locks/{lockId} {
+      allow get: if isValidId(lockId) && isVerified() && (
+        resource == null || isAdmin() || canAccessBranch(existing().branch_id) || existing().created_by == request.auth.uid
+      );
+      allow list: if false;
+      allow create: if isValidId(lockId)
+        && isVerified()
+        && isValidPaymentLock(incoming())
+        && incoming().id == lockId
+        && incoming().created_by == request.auth.uid
+        && existsAfter(/databases/$(database)/documents/payments/$(incoming().payment_id))
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 13. PAYMENTS (Immutable ledger with Cash, UPI, OYO Pay, Other + idempotency lock)
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && isVerified() && (
+        existing().customer_uid == request.auth.uid ||
+        canAccessBranch(existing().branch_id)
+      );
+      allow list: if isVerified() && (
+        existing().customer_uid == request.auth.uid ||
+        isAdmin() ||
+        (isManager() && (assignedBranchId() == 'all' || existing().branch_id == assignedBranchId())) ||
+        (isStaff() && existing().branch_id == assignedBranchId())
+      );
+      allow create: if isValidId(paymentId)
+        && isVerified()
+        && isValidPayment(incoming())
+        && incoming().id == paymentId
+        && incoming().recorded_by == request.auth.uid
+        && existsAfter(/databases/$(database)/documents/bookings/$(incoming().booking_id))
+        && existsAfter(/databases/$(database)/documents/payment_locks/$(incoming().idempotency_key))
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() ||
+          canAccessBranch(incoming().branch_id) ||
+          incoming().customer_uid == request.auth.uid
+        );
+      allow update: if isValidId(paymentId)
+        && isAdmin()
+        && isValidPayment(incoming())
+        && incoming().id == existing().id
+        && incoming().booking_id == existing().booking_id
+        && incoming().branch_id == existing().branch_id
+        && incoming().idempotency_key == existing().idempotency_key
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if false;
+    }
+
+    // 14. EXPENSES (Manager & Admin only; Staff cannot tamper with expenses)
+    match /expenses/{expenseId} {
+      allow get: if isValidId(expenseId) && isVerified() && (
+        isAdmin() || (isManager() && canAccessBranch(existing().branch_id))
+      );
+      allow list: if isVerified() && (
+        isAdmin() || (isManager() && (assignedBranchId() == 'all' || existing().branch_id == assignedBranchId()))
+      );
+      allow create: if isValidId(expenseId)
+        && isVerified()
+        && isValidExpense(incoming())
+        && incoming().id == expenseId
+        && incoming().recorded_by == request.auth.uid
+        && exists(/databases/$(database)/documents/branches/$(incoming().branch_id))
+        && (isAdmin() || (isManager() && canAccessBranch(incoming().branch_id)))
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(expenseId) && isAdmin();
+    }
+
+    // 15. DAILY REPORTS (Manager & Admin daily closeout ledger)
+    match /daily_reports/{reportId} {
+      allow get: if isValidId(reportId) && isVerified() && (
+        isAdmin() || (isManager() && canAccessBranch(existing().branch_id))
+      );
+      allow list: if isVerified() && (
+        isAdmin() || (isManager() && (assignedBranchId() == 'all' || existing().branch_id == assignedBranchId()))
+      );
+      allow create: if isValidId(reportId)
+        && isVerified()
+        && isValidDailyReport(incoming())
+        && incoming().id == reportId
+        && incoming().generated_by == request.auth.uid
+        && exists(/databases/$(database)/documents/branches/$(incoming().branch_id))
+        && (isAdmin() || (isManager() && canAccessBranch(incoming().branch_id)))
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(reportId)
+        && isVerified()
+        && isValidDailyReport(incoming())
+        && incoming().id == existing().id
+        && incoming().branch_id == existing().branch_id
+        && incoming().report_date == existing().report_date
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (isAdmin() || (isManager() && canAccessBranch(existing().branch_id)));
+      allow delete: if isValidId(reportId) && isAdmin();
+    }
+
+    // 16. PRICING (Public read for enabled rates; Admin writes)
+    match /pricing/{pricingId} {
+      allow get: if isValidId(pricingId) && (existing().is_enabled == true || isStaffOrAbove());
+      allow list: if existing().amount >= 0 || isStaffOrAbove();
+      allow create: if isValidId(pricingId)
+        && isAdmin()
+        && isValidPricing(incoming())
+        && incoming().id == pricingId
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(pricingId)
+        && isAdmin()
+        && isValidPricing(incoming())
+        && incoming().id == existing().id
+        && incoming().branch_id == existing().branch_id
+        && incoming().category == existing().category
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // 17. PRICE HISTORY (Admin audit log)
+    match /price_history/{historyId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(historyId)
+        && isAdmin()
+        && isValidPriceHistory(incoming())
+        && incoming().id == historyId
+        && incoming().updated_by == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 18. REVIEWS (Public approved reviews; Verified users can create own review)
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId) && (existing().is_approved == true || isAdmin());
+      allow list: if existing().is_approved == true || isAdmin();
+      allow create: if isValidId(reviewId)
+        && isVerified()
+        && isValidReview(incoming())
+        && incoming().id == reviewId
+        && incoming().created_by == request.auth.uid
+        && exists(/databases/$(database)/documents/branches/$(incoming().branch_id))
+        && incoming().createdAt == request.time;
+      allow update: if isValidId(reviewId)
+        && isAdmin()
+        && isValidReview(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['is_approved']);
+      allow delete: if isValidId(reviewId) && isAdmin();
+    }
+
+    // 19. SETTINGS (Public read on site doc; Admin write)
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'site';
+      allow list: if false;
+      allow create, update: if isValidId(settingId)
+        && settingId == 'site'
+        && isAdmin()
+        && isValidSettings(incoming())
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+  }
+}
