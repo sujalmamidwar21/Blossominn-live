@@ -1119,9 +1119,17 @@ export const AdminDashboardPage: React.FC = () => {
               />
               <select
                 value={newInvite.role}
-                onChange={(e) =>
-                  setNewInvite({ ...newInvite, role: e.target.value as 'manager' | 'staff' })
-                }
+                onChange={(e) => {
+                  const nextRole = e.target.value as 'manager' | 'staff';
+                  setNewInvite({
+                    ...newInvite,
+                    role: nextRole,
+                    branch_id:
+                      nextRole === 'staff' && newInvite.branch_id === 'all'
+                        ? DEFAULT_BRANCH_IDS.dhankawadi
+                        : newInvite.branch_id,
+                  });
+                }}
                 className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm dark:border-stone-700 dark:bg-stone-950"
               >
                 <option value="manager">Manager</option>

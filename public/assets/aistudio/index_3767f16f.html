@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>ALASKA CITY</title>
+<link rel="stylesheet" href="style.css" />
+
+<!-- Three.js is loaded from a CDN via an import map so game.js can
+     simply `import * as THREE from "three"`. Requires internet access
+     when the page is opened - see README / HOW TO RUN. -->
+<script type="importmap">
+{
+    "imports": {
+        "three": "https://unpkg.com/three@0.160.0/build/three.module.js"
+    }
+}
+</script>
+</head>
+<body>
+
+<canvas id="game-canvas"></canvas>
+
+<!-- ============ MAIN MENU ============ -->
+<div id="main-menu">
+    <div class="menu-backdrop">
+        <div id="menu-snow"></div>
+    </div>
+    <div class="menu-content">
+        <h1 class="game-title">ALASKA CITY</h1>
+        <h2 class="game-subtitle">JONSON CITY</h2>
+        <div class="menu-buttons">
+            <button id="btn-new-game" class="menu-btn">NEW GAME</button>
+            <button id="btn-continue" class="menu-btn">CONTINUE</button>
+            <button id="btn-load-game" class="menu-btn">LOAD GAME</button>
+            <button id="btn-settings" class="menu-btn">SETTINGS</button>
+            <button id="btn-controls" class="menu-btn">CONTROLS</button>
+            <button id="btn-credits" class="menu-btn">CREDITS</button>
+        </div>
+        <p class="menu-footer">An original open-world crime story. Not affiliated with or endorsed by any other game.</p>
+    </div>
+
+    <!-- Panels shown on top of the menu -->
+    <div id="panel-settings" class="menu-panel hidden">
+        <button class="panel-close">&times;</button>
+        <h3>SETTINGS</h3>
+        <label>Graphics Quality
+            <select id="settings-graphics">
+                <option value="LOW">Low</option>
+                <option value="MEDIUM" selected>Medium</option>
+                <option value="HIGH">High</option>
+                <option value="ULTRA">Ultra</option>
+            </select>
+        </label>
+        <label>Master Volume
+            <input type="range" id="settings-master-volume" min="0" max="1" step="0.05" value="0.6" />
+        </label>
+    </div>
+
+    <div id="panel-controls" class="menu-panel hidden">
+        <button class="panel-close">&times;</button>
+        <h3>CONTROLS</h3>
+        <ul class="controls-list">
+            <li><span>W A S D</span> Move</li>
+            <li><span>Shift</span> Sprint</li>
+            <li><span>Space</span> Jump</li>
+            <li><span>C</span> Crouch</li>
+            <li><span>E</span> Enter / Exit vehicle, interact</li>
+            <li><span>F</span> Handbrake (while driving)</li>
+            <li><span>Mouse</span> Look around (click game to lock cursor)</li>
+            <li><span>Scroll</span> Camera zoom</li>
+            <li><span>P</span> Phone</li>
+            <li><span>Esc</span> Pause menu</li>
+        </ul>
+    </div>
+
+    <div id="panel-credits" class="menu-panel hidden">
+        <button class="panel-close">&times;</button>
+        <h3>CREDITS</h3>
+        <p>ALASKA CITY - an original browser prototype.<br/>
+        Built with Three.js. All characters, locations, vehicles and
+        story are fictional original creations.</p>
+    </div>
+
+    <div id="panel-save" class="menu-panel hidden">
+        <button class="panel-close">&times;</button>
+        <h3>SAVE GAME</h3>
+        <div id="save-slots" class="slot-list"></div>
+    </div>
+
+    <div id="panel-load" class="menu-panel hidden">
+        <button class="panel-close">&times;</button>
+        <h3>LOAD GAME</h3>
+        <div id="load-slots" class="slot-list"></div>
+    </div>
+</div>
+
+<!-- ============ HUD ============ -->
+<div id="hud" class="hidden">
+    <div class="hud-top-left">
+        <div class="bar-row"><span class="bar-label">HP</span><div class="bar-bg"><div id="hud-health-bar" class="bar-fill health"></div></div></div>
+        <div class="bar-row"><span class="bar-label">AR</span><div class="bar-bg"><div id="hud-armor-bar" class="bar-fill armor"></div></div></div>
+        <div id="hud-wanted" class="wanted-stars"></div>
+    </div>
+
+    <div class="hud-top-right">
+        <div id="hud-money" class="hud-money">$0</div>
+        <div id="hud-clock" class="hud-clock">--:--</div>
+        <div id="hud-weather" class="hud-weather">CLEAR</div>
+        <div id="hud-district" class="hud-district">DOWNTOWN</div>
+    </div>
+
+    <canvas id="hud-minimap-canvas" width="160" height="160"></canvas>
+
+    <div class="hud-mission-box">
+        <div id="hud-mission-name" class="hud-mission-name"></div>
+        <div id="hud-objective" class="hud-objective"></div>
+    </div>
+
+    <div id="hud-speed-wrap" class="hud-speed-wrap hidden">
+        <div id="hud-speed" class="hud-speed">0 km/h</div>
+    </div>
+
+    <div id="interact-prompt" class="interact-prompt hidden">Press E</div>
+
+    <div id="toast-container" class="toast-container"></div>
+
+    <div class="crosshair"></div>
+</div>
+
+<!-- ============ PAUSE MENU ============ -->
+<div id="pause-menu" class="hidden">
+    <div class="pause-panel">
+        <h2>PAUSED</h2>
+        <button id="btn-resume" class="menu-btn">RESUME</button>
+        <button id="btn-pause-map" class="menu-btn">MAP</button>
+        <button id="btn-pause-missions" class="menu-btn">MISSIONS</button>
+        <button id="btn-pause-settings" class="menu-btn">SETTINGS</button>
+        <button id="btn-pause-save" class="menu-btn">SAVE GAME</button>
+        <button id="btn-pause-load" class="menu-btn">LOAD GAME</button>
+        <button id="btn-quit-menu" class="menu-btn">QUIT TO MENU</button>
+    </div>
+</div>
+
+<!-- ============ PHONE ============ -->
+<div id="phone" class="hidden">
+    <div class="phone-body">
+        <div class="phone-screen">
+            <div class="phone-header">ALASKA <span>OS</span></div>
+            <div id="phone-tabs" class="phone-tabs">
+                <div class="phone-tab active" data-tab="MAP">Map</div>
+                <div class="phone-tab" data-tab="CONTACTS">Contacts</div>
+                <div class="phone-tab" data-tab="MESSAGES">Messages</div>
+                <div class="phone-tab" data-tab="MISSIONS">Missions</div>
+                <div class="phone-tab" data-tab="MONEY">Money</div>
+                <div class="phone-tab" data-tab="GARAGE">Garage</div>
+                <div class="phone-tab" data-tab="SETTINGS">Settings</div>
+            </div>
+            <div id="phone-content" class="phone-content"></div>
+        </div>
+    </div>
+</div>
+
+<!-- ============ LOADING SCREEN ============ -->
+<div id="loading-screen">
+    <div class="loading-title">ALASKA CITY</div>
+    <div class="loading-bar-bg"><div id="loading-bar" class="loading-bar"></div></div>
+    <div id="loading-text">Loading Jonson City...</div>
+</div>
+
+<script type="module" src="game.js"></script>
+</body>
+</html>

@@ -473,155 +473,248 @@ export async function signOutFirebase(): Promise<void> {
   await signOut(auth);
 }
 
+const inflightProfileResolutions = new Map<string, Promise<AuthSessionUser>>();
+
+async function lookupActiveStaffInvite(fbUser: FirebaseUser, email: string): Promise<StaffInviteRecord | null> {
+  if (!email || !fbUser.emailVerified) return null;
+  const inviteId = await emailToInviteId(email);
+  try {
+    const directSnap = await getDoc(doc(db, 'staff_invites', inviteId));
+    if (directSnap.exists()) {
+      const d = directSnap.data();
+      if (d.is_active === true && String(d.email || '').toLowerCase() === email) {
+        return {
+          id: directSnap.id,
+          email: d.email,
+          full_name: d.full_name,
+          staff_code: d.staff_code,
+          role: d.role,
+          branch_id: d.branch_id,
+          mobile: d.mobile || null,
+          is_active: Boolean(d.is_active),
+          created_by: d.created_by,
+          created_at: tsToIso(d.createdAt),
+        };
+      }
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `staff_invites/${inviteId}`);
+  }
+
+  // Fallback query for any legacy invite document IDs
+  try {
+    const inviteSnap = await getDocs(
+      query(collection(db, 'staff_invites'), where('email', '==', email))
+    );
+    const firstDoc = inviteSnap.docs[0];
+    if (firstDoc) {
+      const d = firstDoc.data();
+      if (d.is_active === true && String(d.email || '').toLowerCase() === email) {
+        return {
+          id: firstDoc.id,
+          email: d.email,
+          full_name: d.full_name,
+          staff_code: d.staff_code,
+          role: d.role,
+          branch_id: d.branch_id,
+          mobile: d.mobile || null,
+          is_active: Boolean(d.is_active),
+          created_by: d.created_by,
+          created_at: tsToIso(d.createdAt),
+        };
+      }
+    }
+  } catch {
+    // Non-fatal if case differs on list query; direct invite ID lookup above is authoritative
+  }
+  return null;
+}
+
 export async function resolveOrProvisionUserProfile(
   fbUser: FirebaseUser
 ): Promise<AuthSessionUser> {
   const uid = sanitizeFirestoreId(fbUser.uid);
-  const email = clampString(fbUser.email || '', 160).toLowerCase();
-  const displayName = clampString(fbUser.displayName || email.split('@')[0] || 'Guest', 120);
-  const isBootstrappedAdmin =
-    fbUser.emailVerified && email === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
-
-  // Check if user profile already exists
-  const userRef = doc(db, 'users', uid);
-  let existingProfileSnap;
-  try {
-    existingProfileSnap = await getDoc(userRef);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.GET, `users/${uid}`);
+  const existingPromise = inflightProfileResolutions.get(uid);
+  if (existingPromise) {
+    return existingPromise;
   }
 
-  if (existingProfileSnap.exists()) {
-    const data = existingProfileSnap.data();
-    if (data.is_active === false) {
-      await signOut(auth);
-      throw new Error('Your account has been deactivated. Contact Super Admin.');
+  const run = (async (): Promise<AuthSessionUser> => {
+    const email = clampString(fbUser.email || '', 160).toLowerCase();
+    const displayName = clampString(fbUser.displayName || email.split('@')[0] || 'Guest', 120);
+    const isBootstrappedAdmin =
+      fbUser.emailVerified && email === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+
+    const userRef = doc(db, 'users', uid);
+    let existingProfileSnap;
+    try {
+      existingProfileSnap = await getDoc(userRef);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.GET, `users/${uid}`);
     }
 
-    // Bootstrapped admin also ensures admin marker & initial seed exist
-    if (isBootstrappedAdmin) {
-      const adminRef = doc(db, 'admins', uid);
-      try {
-        const admSnap = await getDoc(adminRef);
-        if (!admSnap.exists()) {
-          await setDoc(adminRef, { uid, email, createdAt: serverTimestamp() });
+    if (existingProfileSnap.exists()) {
+      const data = existingProfileSnap.data();
+      if (data.is_active === false) {
+        await signOut(auth);
+        throw new Error('Your account has been deactivated. Contact Super Admin.');
+      }
+
+      if (isBootstrappedAdmin) {
+        const adminRef = doc(db, 'admins', uid);
+        try {
+          const admSnap = await getDoc(adminRef);
+          if (!admSnap.exists()) {
+            await setDoc(adminRef, { uid, email, createdAt: serverTimestamp() });
+          }
+        } catch (err) {
+          handleFirestoreError(err, OperationType.WRITE, `admins/${uid}`);
         }
+        await ensureInitialFirestoreSeed(uid);
+      }
+
+      // If user previously logged in as Customer and Admin later invited their email as Staff/Manager, promote cleanly
+      if (data.role === 'customer' && !isBootstrappedAdmin) {
+        const matchedInvite = await lookupActiveStaffInvite(fbUser, email);
+        if (matchedInvite) {
+          const promotePayload: Record<string, unknown> = {
+            role: matchedInvite.role,
+            branch_id: sanitizeFirestoreId(matchedInvite.branch_id),
+            invite_id: matchedInvite.id,
+            staff_code: clampString(matchedInvite.staff_code, 40),
+            full_name: clampString(matchedInvite.full_name, 120),
+            updatedAt: serverTimestamp(),
+          };
+          if (matchedInvite.mobile) {
+            promotePayload.mobile = clampString(matchedInvite.mobile, 20);
+          }
+          try {
+            await updateDoc(userRef, promotePayload);
+            return {
+              id: uid,
+              role: matchedInvite.role,
+              full_name: matchedInvite.full_name,
+              email: String(data.email || email),
+              mobile: matchedInvite.mobile || data.mobile || null,
+              address: data.address || null,
+              staff_code: matchedInvite.staff_code,
+              branch_id: matchedInvite.branch_id,
+            };
+          } catch (err) {
+            handleFirestoreError(err, OperationType.UPDATE, `users/${uid}`);
+          }
+        }
+      }
+
+      return {
+        id: uid,
+        role: data.role as UserRole,
+        full_name: String(data.full_name || displayName),
+        email: String(data.email || email),
+        mobile: data.mobile || null,
+        address: data.address || null,
+        staff_code: data.staff_code || null,
+        branch_id: data.branch_id || 'public',
+      };
+    }
+
+    // First-time user provisioning
+    if (isBootstrappedAdmin) {
+      try {
+        const admSnap = await getDoc(doc(db, 'admins', uid));
+        if (!admSnap.exists()) {
+          await setDoc(doc(db, 'admins', uid), {
+            uid,
+            email,
+            createdAt: serverTimestamp(),
+          });
+        }
+        await setDoc(userRef, {
+          uid,
+          email,
+          full_name: displayName,
+          role: 'admin',
+          branch_id: 'all',
+          staff_code: 'ADMIN-001',
+          is_active: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
       } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `admins/${uid}`);
+        handleFirestoreError(err, OperationType.CREATE, `users/${uid}`);
       }
       await ensureInitialFirestoreSeed(uid);
+      return {
+        id: uid,
+        role: 'admin',
+        full_name: displayName,
+        email,
+        staff_code: 'ADMIN-001',
+        branch_id: 'all',
+      };
     }
 
-    return {
-      id: uid,
-      role: data.role as UserRole,
-      full_name: String(data.full_name || displayName),
-      email: String(data.email || email),
-      mobile: data.mobile || null,
-      address: data.address || null,
-      staff_code: data.staff_code || null,
-      branch_id: data.branch_id || 'public',
-    };
-  }
+    // Check if Admin pre-invited this Google email as Manager or Staff
+    const matchedInvite = await lookupActiveStaffInvite(fbUser, email);
 
-  // First-time user provisioning
-  if (isBootstrappedAdmin) {
+    const assignedRole: UserRole = matchedInvite ? matchedInvite.role : 'customer';
+    const assignedBranch = matchedInvite ? matchedInvite.branch_id : 'public';
+    const assignedName = matchedInvite ? matchedInvite.full_name : displayName;
+
+    const newUserPayload: Record<string, unknown> = {
+      uid,
+      email,
+      full_name: clampString(assignedName, 120),
+      role: assignedRole,
+      branch_id: sanitizeFirestoreId(assignedBranch),
+      is_active: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (matchedInvite) {
+      newUserPayload.invite_id = matchedInvite.id;
+      newUserPayload.staff_code = clampString(matchedInvite.staff_code, 40);
+      if (matchedInvite.mobile) newUserPayload.mobile = clampString(matchedInvite.mobile, 20);
+    }
+
     try {
-      await setDoc(doc(db, 'admins', uid), {
-        uid,
-        email,
-        createdAt: serverTimestamp(),
-      });
-      await setDoc(userRef, {
-        uid,
-        email,
-        full_name: displayName,
-        role: 'admin',
-        branch_id: 'all',
-        staff_code: 'ADMIN-001',
-        is_active: true,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      await setDoc(userRef, newUserPayload);
     } catch (err) {
+      // If another tab concurrently created the profile between getDoc and setDoc, read and return it
+      const retrySnap = await getDoc(userRef).catch(() => null);
+      if (retrySnap?.exists()) {
+        const d = retrySnap.data();
+        return {
+          id: uid,
+          role: d.role as UserRole,
+          full_name: String(d.full_name || assignedName),
+          email: String(d.email || email),
+          mobile: d.mobile || null,
+          address: d.address || null,
+          staff_code: d.staff_code || null,
+          branch_id: d.branch_id || 'public',
+        };
+      }
       handleFirestoreError(err, OperationType.CREATE, `users/${uid}`);
     }
-    await ensureInitialFirestoreSeed(uid);
+
     return {
       id: uid,
-      role: 'admin',
-      full_name: displayName,
+      role: assignedRole,
+      full_name: assignedName,
       email,
-      staff_code: 'ADMIN-001',
-      branch_id: 'all',
+      mobile: matchedInvite?.mobile || null,
+      staff_code: matchedInvite?.staff_code || null,
+      branch_id: assignedBranch,
     };
-  }
+  })();
 
-  // Check if Admin pre-invited this Google email as Manager or Staff
-  let matchedInvite: StaffInviteRecord | null = null;
-  if (email && fbUser.emailVerified) {
-    try {
-      const inviteSnap = await getDocs(
-        query(collection(db, 'staff_invites'), where('email', '==', email))
-      );
-      const firstDoc = inviteSnap.docs[0];
-      if (firstDoc) {
-        const d = firstDoc.data();
-        if (d.is_active === true && String(d.email).toLowerCase() === email) {
-          matchedInvite = {
-            id: firstDoc.id,
-            email: d.email,
-            full_name: d.full_name,
-            staff_code: d.staff_code,
-            role: d.role,
-            branch_id: d.branch_id,
-            mobile: d.mobile || null,
-            is_active: Boolean(d.is_active),
-            created_by: d.created_by,
-            created_at: tsToIso(d.createdAt),
-          };
-        }
-      }
-    } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, 'staff_invites');
-    }
-  }
-
-  const assignedRole: UserRole = matchedInvite ? matchedInvite.role : 'customer';
-  const assignedBranch = matchedInvite ? matchedInvite.branch_id : 'public';
-  const assignedName = matchedInvite ? matchedInvite.full_name : displayName;
-
-  const newUserPayload: Record<string, unknown> = {
-    uid,
-    email,
-    full_name: clampString(assignedName, 120),
-    role: assignedRole,
-    branch_id: sanitizeFirestoreId(assignedBranch),
-    is_active: true,
-    createdAt: serverTimestamp(),
-    updatedAt: serverTimestamp(),
-  };
-  if (matchedInvite) {
-    newUserPayload.invite_id = matchedInvite.id;
-    newUserPayload.staff_code = clampString(matchedInvite.staff_code, 40);
-    if (matchedInvite.mobile) newUserPayload.mobile = clampString(matchedInvite.mobile, 20);
-  }
-
+  inflightProfileResolutions.set(uid, run);
   try {
-    await setDoc(userRef, newUserPayload);
-  } catch (err) {
-    handleFirestoreError(err, OperationType.CREATE, `users/${uid}`);
+    return await run;
+  } finally {
+    inflightProfileResolutions.delete(uid);
   }
-
-  return {
-    id: uid,
-    role: assignedRole,
-    full_name: assignedName,
-    email,
-    mobile: matchedInvite?.mobile || null,
-    staff_code: matchedInvite?.staff_code || null,
-    branch_id: assignedBranch,
-  };
 }
 
 // ============================================================================
@@ -1073,68 +1166,69 @@ export function subscribeRoleOperations(
     )
   );
 
-  if (user.role === 'manager' || user.role === 'admin') {
-    unsubs.push(
-      onSnapshot(
-        scopedQuery('expenses'),
-        (snap) => {
-          const list: ExpenseRecord[] = snap.docs
-            .map((d) => {
-              const x = d.data();
-              return {
-                id: d.id,
-                branch_id: x.branch_id,
-                category: x.category,
-                description: x.description,
-                amount: Number(x.amount || 0),
-                expense_date: x.expense_date,
-                payment_method: x.payment_method,
-                recorded_by: x.recorded_by,
-                recorded_by_name: x.recorded_by_name,
-                created_at: tsToIso(x.createdAt),
-              };
-            })
-            .sort((a, b) => b.expense_date.localeCompare(a.expense_date));
-          onUpdate({ expenses: list });
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'expenses')
-      )
-    );
+  unsubs.push(
+    onSnapshot(
+      scopedQuery('expenses'),
+      (snap) => {
+        const list: ExpenseRecord[] = snap.docs
+          .map((d) => {
+            const x = d.data();
+            return {
+              id: d.id,
+              branch_id: x.branch_id,
+              category: x.category,
+              description: x.description,
+              amount: Number(x.amount || 0),
+              expense_date: x.expense_date,
+              payment_method: x.payment_method,
+              recorded_by: x.recorded_by,
+              recorded_by_name: x.recorded_by_name,
+              created_at: tsToIso(x.createdAt),
+            };
+          })
+          .sort((a, b) => b.expense_date.localeCompare(a.expense_date));
+        onUpdate({ expenses: list });
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'expenses')
+    )
+  );
 
-    unsubs.push(
-      onSnapshot(
-        scopedQuery('daily_reports'),
-        (snap) => {
-          const list: DailyReport[] = snap.docs
-            .map((d) => {
-              const x = d.data();
-              return {
-                id: d.id,
-                branch_id: x.branch_id,
-                branch_name: x.branch_name,
-                report_date: x.report_date,
-                total_bookings: Number(x.total_bookings || 0),
-                total_checkins: Number(x.total_checkins || 0),
-                total_checkouts: Number(x.total_checkouts || 0),
-                cash_total: Number(x.cash_total || 0),
-                upi_total: Number(x.upi_total || 0),
-                oyo_total: Number(x.oyo_total || 0),
-                other_total: Number(x.other_total || 0),
-                total_collected: Number(x.total_collected || 0),
-                total_expenses: Number(x.total_expenses || 0),
-                net_profit: Number(x.net_profit || 0),
-                notes: x.notes || null,
-                generated_by: x.generated_by,
-                generated_by_name: x.generated_by_name,
-                created_at: tsToIso(x.createdAt),
-              };
-            })
-            .sort((a, b) => b.report_date.localeCompare(a.report_date));
-          onUpdate({ dailyReports: list });
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'daily_reports')
-      )
-    );
+  unsubs.push(
+    onSnapshot(
+      scopedQuery('daily_reports'),
+      (snap) => {
+        const list: DailyReport[] = snap.docs
+          .map((d) => {
+            const x = d.data();
+            return {
+              id: d.id,
+              branch_id: x.branch_id,
+              branch_name: x.branch_name,
+              report_date: x.report_date,
+              total_bookings: Number(x.total_bookings || 0),
+              total_checkins: Number(x.total_checkins || 0),
+              total_checkouts: Number(x.total_checkouts || 0),
+              cash_total: Number(x.cash_total || 0),
+              upi_total: Number(x.upi_total || 0),
+              oyo_total: Number(x.oyo_total || 0),
+              other_total: Number(x.other_total || 0),
+              total_collected: Number(x.total_collected || 0),
+              total_expenses: Number(x.total_expenses || 0),
+              net_profit: Number(x.net_profit || 0),
+              notes: x.notes || null,
+              generated_by: x.generated_by,
+              generated_by_name: x.generated_by_name,
+              created_at: tsToIso(x.createdAt),
+            };
+          })
+          .sort((a, b) => b.report_date.localeCompare(a.report_date));
+        onUpdate({ dailyReports: list });
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'daily_reports')
+    )
+  );
+
+  if (user.role === 'manager' || user.role === 'admin') {
 
     unsubs.push(
       onSnapshot(

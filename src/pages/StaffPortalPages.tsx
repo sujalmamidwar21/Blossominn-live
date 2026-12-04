@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  BarChart3,
   BedDouble,
   CheckCircle2,
   CreditCard,
+  Download,
   Eye,
   FileBarChart2,
   KeyRound,
@@ -11,10 +13,24 @@ import {
   LogIn,
   LogOut,
   PlusCircle,
+  Printer,
   Search,
   ShieldCheck,
   UserPlus,
+  Users,
 } from 'lucide-react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Pie,
+  PieChart,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
 import { useApp } from '../contexts/AppContext';
 import { formatReadableError } from '../lib/firestoreErrors';
 import {
@@ -28,6 +44,7 @@ import {
 } from '../services/firestoreLodge';
 import {
   calculateBookingQuote,
+  calculateFinancialSummary,
   computeStayWindow,
   DEFAULT_BRANCH_IDS,
   formatINR,
@@ -40,6 +57,8 @@ import type {
   PaymentMethod,
   RoomStatus,
 } from '../types/lodge';
+
+const PIE_COLORS = ['#171412', '#C59B43', '#047857', '#78716C'];
 
 export const StaffLoginPage: React.FC = () => {
   const { user, signInWithGoogle, logout, navigate } = useApp();
@@ -126,6 +145,8 @@ export const StaffLoginPage: React.FC = () => {
   );
 };
 
+type StaffTab = 'earnings' | 'entry' | 'bookings' | 'rooms' | 'customers' | 'reports';
+
 export const StaffDashboardPage: React.FC = () => {
   const {
     user,
@@ -162,7 +183,9 @@ export const StaffDashboardPage: React.FC = () => {
     branches.find((b) => b.id === activeBranchId) || branches[0];
 
   const [search, setSearch] = useState('');
-  const [tab, setTab] = useState<'entry' | 'bookings' | 'rooms' | 'reports'>('entry');
+  const [customerSearch, setCustomerSearch] = useState('');
+  const [dateFilter, setDateFilter] = useState<'all' | 'today' | 'yesterday' | 'month'>('all');
+  const [tab, setTab] = useState<StaffTab>('earnings');
   const [inspectBooking, setInspectBooking] = useState<Booking | null>(null);
   const [paymentModalBooking, setPaymentModalBooking] = useState<Booking | null>(null);
   const [checkoutModalBooking, setCheckoutModalBooking] = useState<Booking | null>(null);
@@ -172,6 +195,8 @@ export const StaffDashboardPage: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
 
   const today = new Date().toISOString().slice(0, 10);
+  const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  const monthPrefix = today.slice(0, 7);
   const tomorrow = new Date(Date.now() + 86400000).toISOString().slice(0, 10);
 
   const [submissionNonce, setSubmissionNonce] = useState(() =>
@@ -211,7 +236,7 @@ export const StaffDashboardPage: React.FC = () => {
   );
   const [checkoutNotes, setCheckoutNotes] = useState('');
 
-  // Expense & Report state (Manager & Admin)
+  // Expense & Report state (Staff, Manager & Admin)
   const [expenseForm, setExpenseForm] = useState({
     category: 'Maintenance' as ExpenseRecord['category'],
     description: '',
@@ -221,6 +246,14 @@ export const StaffDashboardPage: React.FC = () => {
   });
   const [reportDate, setReportDate] = useState(today);
   const [reportNotes, setReportNotes] = useState('');
+
+  const matchesDateRange = (isoOrDate: string) => {
+    const d = isoOrDate.slice(0, 10);
+    if (dateFilter === 'today') return d === today;
+    if (dateFilter === 'yesterday') return d === yesterday;
+    if (dateFilter === 'month') return d.startsWith(monthPrefix);
+    return true;
+  };
 
   const branchRooms = useMemo(
     () => rooms.filter((r) => r.branch_id === activeBranch?.id),
@@ -238,10 +271,80 @@ export const StaffDashboardPage: React.FC = () => {
     () => bookings.filter((b) => b.branch_id === activeBranch?.id),
     [bookings, activeBranch?.id]
   );
+  const branchPayments = useMemo(
+    () => payments.filter((p) => p.branch_id === activeBranch?.id),
+    [payments, activeBranch?.id]
+  );
+  const branchExpenses = useMemo(
+    () => expenses.filter((e) => e.branch_id === activeBranch?.id),
+    [expenses, activeBranch?.id]
+  );
   const branchCustomers = useMemo(
     () => customers.filter((c) => c.branch_id === activeBranch?.id),
     [customers, activeBranch?.id]
   );
+  const branchCheckins = useMemo(
+    () => checkins.filter((c) => c.branch_id === activeBranch?.id),
+    [checkins, activeBranch?.id]
+  );
+  const branchCheckouts = useMemo(
+    () => checkouts.filter((c) => c.branch_id === activeBranch?.id),
+    [checkouts, activeBranch?.id]
+  );
+
+  // Scoped earnings calculation for selected date window
+  const scopedBookings = useMemo(
+    () => branchBookings.filter((b) => matchesDateRange(b.created_at)),
+    [branchBookings, dateFilter]
+  );
+  const scopedPayments = useMemo(
+    () => branchPayments.filter((p) => matchesDateRange(p.paid_at)),
+    [branchPayments, dateFilter]
+  );
+  const scopedExpenses = useMemo(
+    () => branchExpenses.filter((e) => matchesDateRange(e.expense_date)),
+    [branchExpenses, dateFilter]
+  );
+
+  const financial = useMemo(
+    () =>
+      calculateFinancialSummary({
+        bookings: scopedBookings,
+        payments: scopedPayments,
+        refunds: [],
+        expenses: scopedExpenses,
+      }),
+    [scopedBookings, scopedPayments, scopedExpenses]
+  );
+
+  const paymentDistData = useMemo(() => {
+    return Object.entries(financial.paymentBreakdown)
+      .filter(([, val]) => val > 0)
+      .map(([method, val]) => ({
+        name: method === 'oyo' ? 'OYO PAY' : method.toUpperCase(),
+        value: val,
+      }));
+  }, [financial.paymentBreakdown]);
+
+  const dailyEarningsChart = useMemo(() => {
+    const map = new Map<string, { date: string; Collected: number; Expenses: number }>();
+    for (const p of scopedPayments) {
+      if (p.status !== 'paid' && p.status !== 'partially_paid') continue;
+      const d = p.paid_at.slice(0, 10);
+      const curr = map.get(d) || { date: d, Collected: 0, Expenses: 0 };
+      curr.Collected += Number(p.amount || 0);
+      map.set(d, curr);
+    }
+    for (const e of scopedExpenses) {
+      const d = e.expense_date.slice(0, 10);
+      const curr = map.get(d) || { date: d, Collected: 0, Expenses: 0 };
+      curr.Expenses += Number(e.amount || 0);
+      map.set(d, curr);
+    }
+    return Array.from(map.values())
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .slice(-7);
+  }, [scopedPayments, scopedExpenses]);
 
   // Sync default selected room for branch
   useEffect(() => {
@@ -293,6 +396,18 @@ export const StaffDashboardPage: React.FC = () => {
     );
   }, [branchBookings, search]);
 
+  const filteredCustomers = useMemo(() => {
+    const q = customerSearch.trim().toLowerCase();
+    if (!q) return branchCustomers;
+    return branchCustomers.filter(
+      (c) =>
+        c.full_name.toLowerCase().includes(q) ||
+        c.mobile.includes(q) ||
+        (c.email || '').toLowerCase().includes(q) ||
+        (c.aadhaar_masked || '').toLowerCase().includes(q)
+    );
+  }, [branchCustomers, customerSearch]);
+
   if (!user || (user.role !== 'staff' && user.role !== 'manager' && user.role !== 'admin')) {
     return (
       <div className="mx-auto max-w-md px-4 py-16 text-center">
@@ -324,6 +439,32 @@ export const StaffDashboardPage: React.FC = () => {
   const todayBookingsCount = branchBookings.filter((b) =>
     b.created_at.startsWith(today)
   ).length;
+
+  const exportCsvFinancials = () => {
+    const rows = [
+      ['Payment ID', 'Booking ID', 'Branch', 'Amount (INR)', 'Method', 'Reference', 'Status', 'Date'],
+      ...scopedPayments.map((p) => [
+        p.id,
+        p.booking_code || p.booking_id,
+        activeBranch?.slug || p.branch_id,
+        String(p.amount),
+        p.method.toUpperCase(),
+        p.reference_no || '',
+        p.status,
+        p.paid_at,
+      ]),
+    ];
+    const csv = rows
+      .map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `blossom-inn-${activeBranch?.slug || 'branch'}-earnings-${today}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   const handleStaffBookingSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -478,7 +619,7 @@ export const StaffDashboardPage: React.FC = () => {
         actor: user,
       });
       setExpenseForm({ ...expenseForm, description: '', amount: 0 });
-      setSubmitSuccess('Branch expense recorded.');
+      setSubmitSuccess('Branch expense recorded in Cloud Firestore.');
     } catch (err) {
       setSubmitErr(formatReadableError(err));
     } finally {
@@ -519,7 +660,7 @@ export const StaffDashboardPage: React.FC = () => {
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 space-y-6">
       {/* Staff / Manager Identity Bar */}
-      <div className="flex flex-col justify-between gap-4 rounded-2xl border border-stone-200 bg-white p-5 sm:flex-row sm:items-center dark:border-stone-800 dark:bg-stone-900">
+      <div className="no-print flex flex-col justify-between gap-4 rounded-2xl border border-stone-200 bg-white p-5 sm:flex-row sm:items-center dark:border-stone-800 dark:bg-stone-900">
         <div>
           <p className="text-xs font-medium text-stone-500 dark:text-stone-400">
             Assigned Branch · {activeBranch?.name}
@@ -550,14 +691,14 @@ export const StaffDashboardPage: React.FC = () => {
           <div className="flex items-center gap-2 rounded-lg border border-stone-200 bg-stone-50 px-3 py-2 text-xs text-stone-700 dark:border-stone-700 dark:bg-stone-800 dark:text-stone-300">
             <Lock className="h-3.5 w-3.5 text-[#C59B43]" />
             <span>
-              {isManagerOrAdmin ? 'Manager Controls Active' : 'Audit-Protected Entry'}
+              {isManagerOrAdmin ? 'Manager & Analytics Active' : 'Staff Operations & Earnings'}
             </span>
           </div>
         </div>
       </div>
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+      {/* Live Operational & Earning KPI Strip */}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         <div className="rounded-xl border border-stone-200 bg-white p-4 dark:border-stone-800 dark:bg-stone-900">
           <p className="text-xs text-stone-500">Available Rooms</p>
           <p className="mt-1 font-mono-tabular text-2xl font-semibold text-emerald-700 dark:text-emerald-400">
@@ -573,30 +714,48 @@ export const StaffDashboardPage: React.FC = () => {
           <p className="mt-1 font-mono-tabular text-2xl font-semibold">{todayBookingsCount}</p>
         </div>
         <div className="rounded-xl border border-stone-200 bg-white p-4 dark:border-stone-800 dark:bg-stone-900">
-          <p className="text-xs text-stone-500">Branch Customers</p>
-          <p className="mt-1 font-mono-tabular text-2xl font-semibold">
-            {branchCustomers.length}
+          <p className="text-xs text-stone-500">Collected Revenue</p>
+          <p className="mt-1 font-mono-tabular text-xl font-bold text-emerald-700 dark:text-emerald-400">
+            {formatINR(financial.netCollectedRevenue)}
+          </p>
+        </div>
+        <div className="rounded-xl border border-stone-200 bg-white p-4 dark:border-stone-800 dark:bg-stone-900">
+          <p className="text-xs text-stone-500">Outstanding Due</p>
+          <p className="mt-1 font-mono-tabular text-xl font-bold text-amber-700 dark:text-amber-400">
+            {formatINR(financial.outstandingAmount)}
+          </p>
+        </div>
+        <div className="rounded-xl border border-stone-200 bg-white p-4 dark:border-stone-800 dark:bg-stone-900">
+          <p className="text-xs text-stone-500">Net Profit</p>
+          <p className="mt-1 font-mono-tabular text-xl font-bold text-[#9A7426] dark:text-[#C59B43]">
+            {formatINR(financial.netOperatingProfit)}
           </p>
         </div>
       </div>
 
       {/* Feedback Banners */}
       {submitErr && (
-        <div className="flex items-center gap-2 rounded-lg bg-red-50 p-3 text-xs text-red-700 dark:bg-red-950/40 dark:text-red-300">
+        <div className="no-print flex items-center gap-2 rounded-lg bg-red-50 p-3 text-xs text-red-700 dark:bg-red-950/40 dark:text-red-300">
           <AlertCircle className="h-4 w-4 shrink-0" />
           <span>{submitErr}</span>
         </div>
       )}
       {submitSuccess && (
-        <div className="flex items-center gap-2 rounded-lg bg-emerald-50 p-3 text-xs text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
+        <div className="no-print flex items-center gap-2 rounded-lg bg-emerald-50 p-3 text-xs text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
           <CheckCircle2 className="h-4 w-4 shrink-0" />
           <span>{submitSuccess}</span>
         </div>
       )}
 
-      {/* Mobile-friendly Tabs */}
-      <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-stone-200/70 p-1 sm:flex sm:flex-wrap dark:bg-stone-800">
+      {/* Responsive All-Topics Tab Bar */}
+      <div className="no-print grid grid-cols-2 gap-1.5 rounded-xl bg-stone-200/70 p-1 sm:grid-cols-3 lg:flex lg:flex-wrap dark:bg-stone-800">
         {[
+          {
+            id: 'earnings',
+            mobileLabel: 'Earnings & Charts',
+            label: 'Analytics & Earnings',
+            icon: BarChart3,
+          },
           {
             id: 'entry',
             mobileLabel: 'New Entry',
@@ -606,31 +765,33 @@ export const StaffDashboardPage: React.FC = () => {
           {
             id: 'bookings',
             mobileLabel: 'Check-In / Pay',
-            label: 'Check-In, Payments & Records',
+            label: 'Check-In, Payments & Logs',
             icon: Eye,
           },
           {
             id: 'rooms',
-            mobileLabel: 'Rooms Grid',
-            label: 'Room Availability Grid',
+            mobileLabel: 'Rooms & PG',
+            label: 'Rooms & PG Grid',
             icon: BedDouble,
           },
-          ...(isManagerOrAdmin
-            ? [
-                {
-                  id: 'reports',
-                  mobileLabel: 'Expenses / Report',
-                  label: 'Expenses & Daily Reports',
-                  icon: FileBarChart2,
-                },
-              ]
-            : []),
+          {
+            id: 'customers',
+            mobileLabel: 'Customers',
+            label: 'Guest Directory',
+            icon: Users,
+          },
+          {
+            id: 'reports',
+            mobileLabel: 'Expenses / Report',
+            label: 'Expenses & Daily Reports',
+            icon: FileBarChart2,
+          },
         ].map((item) => (
           <button
             key={item.id}
             type="button"
-            onClick={() => setTab(item.id as typeof tab)}
-            className={`flex sm:flex-1 items-center justify-center gap-1.5 sm:gap-2 rounded-lg px-2 py-2.5 sm:px-4 text-xs font-semibold whitespace-nowrap transition ${
+            onClick={() => setTab(item.id as StaffTab)}
+            className={`flex lg:flex-1 items-center justify-center gap-1.5 rounded-lg px-2 py-2.5 sm:px-3 text-xs font-semibold whitespace-nowrap transition ${
               tab === item.id
                 ? 'bg-white text-stone-950 shadow-sm dark:bg-stone-900 dark:text-stone-50'
                 : 'text-stone-600 hover:text-stone-900 dark:text-stone-400'
@@ -643,7 +804,222 @@ export const StaffDashboardPage: React.FC = () => {
         ))}
       </div>
 
-      {/* TAB 1: Walk-In / Desk Customer Entry Form */}
+      {/* TAB 1: ANALYTICS, EARNINGS & PAYMENT LEDGER */}
+      {tab === 'earnings' && (
+        <div className="space-y-6">
+          <div className="no-print flex flex-col justify-between gap-3 rounded-2xl border border-stone-200 bg-white p-5 sm:flex-row sm:items-center dark:border-stone-800 dark:bg-stone-900">
+            <div>
+              <h2 className="font-display text-2xl font-semibold">
+                Branch Earnings &amp; Payment Breakdown
+              </h2>
+              <p className="text-xs text-stone-500">
+                Real-time collections, outstanding balances, expenses, and net earnings for{' '}
+                {activeBranch?.name}.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={dateFilter}
+                onChange={(e) => setDateFilter(e.target.value as typeof dateFilter)}
+                aria-label="Filter earnings period"
+                className="rounded-lg border border-stone-300 bg-white px-3 py-2 text-xs font-semibold dark:border-stone-700 dark:bg-stone-950"
+              >
+                <option value="all">All Time</option>
+                <option value="today">Today</option>
+                <option value="yesterday">Yesterday</option>
+                <option value="month">This Month</option>
+              </select>
+              <button
+                type="button"
+                onClick={exportCsvFinancials}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[#171412] px-3.5 py-2 text-xs font-semibold text-white dark:bg-[#C59B43] dark:text-stone-950"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Export CSV</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 px-3.5 py-2 text-xs font-semibold dark:border-stone-700"
+              >
+                <Printer className="h-3.5 w-3.5" />
+                <span>Print Sheet</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Payment Method Breakdown Cards */}
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {[
+              { label: 'Cash Collected', val: financial.paymentBreakdown.cash },
+              { label: 'UPI Collected', val: financial.paymentBreakdown.upi },
+              { label: 'OYO Pay', val: financial.paymentBreakdown.oyo },
+              {
+                label: 'Other / Online',
+                val: financial.paymentBreakdown.other + financial.paymentBreakdown.online,
+              },
+            ].map((m) => (
+              <div
+                key={m.label}
+                className="rounded-xl border border-stone-200 bg-white p-4 dark:border-stone-800 dark:bg-stone-900"
+              >
+                <p className="text-xs text-stone-500">{m.label}</p>
+                <p className="mt-1 font-mono-tabular text-xl font-bold">{formatINR(m.val)}</p>
+              </div>
+            ))}
+          </div>
+
+          {/* Revenue vs Expenses + Payment Distribution Charts */}
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <div className="rounded-2xl border border-stone-200 bg-white p-5 sm:p-6 lg:col-span-7 dark:border-stone-800 dark:bg-stone-900">
+              <h3 className="font-display text-xl font-semibold">
+                Collection vs. Expenses Trend
+              </h3>
+              <div className="mt-4 h-72 w-full">
+                {dailyEarningsChart.length === 0 ? (
+                  <div className="flex h-full items-center justify-center text-xs text-stone-500">
+                    No collections or expenses recorded in this period yet.
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={dailyEarningsChart}
+                      margin={{ top: 8, right: 12, left: 4, bottom: 4 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" opacity={0.2} />
+                      <XAxis dataKey="date" />
+                      <YAxis width={64} tickFormatter={(v) => `₹${v}`} />
+                      <Tooltip formatter={(val) => formatINR(Number(val || 0))} />
+                      <Bar
+                        dataKey="Collected"
+                        fill="#C59B43"
+                        radius={[6, 6, 0, 0]}
+                        isAnimationActive={false}
+                      />
+                      <Bar
+                        dataKey="Expenses"
+                        fill="#44403C"
+                        radius={[6, 6, 0, 0]}
+                        isAnimationActive={false}
+                      />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-stone-200 bg-white p-5 sm:p-6 lg:col-span-5 dark:border-stone-800 dark:bg-stone-900">
+              <h3 className="font-display text-xl font-semibold">
+                Payment Mode Distribution
+              </h3>
+              <div className="mt-4 h-72 w-full">
+                {paymentDistData.length === 0 ? (
+                  <div className="flex h-full items-center justify-center text-xs text-stone-500">
+                    No recorded payments in this period yet.
+                  </div>
+                ) : (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <PieChart>
+                      <Pie
+                        data={paymentDistData}
+                        dataKey="value"
+                        nameKey="name"
+                        cx="50%"
+                        cy="50%"
+                        outerRadius={82}
+                        isAnimationActive={false}
+                        label={({ name, value }) => `${name}: ₹${value}`}
+                      >
+                        {paymentDistData.map((_, idx) => (
+                          <Cell key={idx} fill={PIE_COLORS[idx % PIE_COLORS.length]} />
+                        ))}
+                      </Pie>
+                      <Tooltip formatter={(val) => formatINR(Number(val || 0))} />
+                    </PieChart>
+                  </ResponsiveContainer>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Payment Transactions Ledger */}
+          <div className="rounded-2xl border border-stone-200 bg-white p-5 space-y-3 dark:border-stone-800 dark:bg-stone-900">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-xl font-semibold">
+                Payment Transactions Ledger ({scopedPayments.length})
+              </h3>
+              <span className="font-mono-tabular text-xs font-semibold text-stone-500">
+                Expenses: {formatINR(financial.totalExpenses)}
+              </span>
+            </div>
+
+            {scopedPayments.length === 0 ? (
+              <p className="text-xs text-stone-500">No payments recorded for this period yet.</p>
+            ) : (
+              <>
+                {/* Mobile Cards */}
+                <div className="space-y-2 sm:hidden">
+                  {scopedPayments.map((p) => (
+                    <div
+                      key={p.id}
+                      className="rounded-xl border border-stone-100 p-3 text-xs dark:border-stone-800"
+                    >
+                      <div className="flex items-center justify-between font-semibold">
+                        <span className="font-mono-tabular">{p.booking_code || p.booking_id}</span>
+                        <span className="font-mono-tabular text-emerald-700 dark:text-emerald-400">
+                          {formatINR(p.amount)}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-stone-500">
+                        {p.method === 'oyo' ? 'OYO Pay' : p.method.toUpperCase()} ·{' '}
+                        {p.paid_at.slice(0, 10)} {p.reference_no ? `· Ref ${p.reference_no}` : ''}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Desktop Table */}
+                <div className="hidden sm:block overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="border-b border-stone-200 text-xs text-stone-500 dark:border-stone-800">
+                      <tr>
+                        <th className="py-2 pr-3">Booking</th>
+                        <th className="py-2 pr-3">Mode</th>
+                        <th className="py-2 pr-3">UTR / Reference</th>
+                        <th className="py-2 pr-3">Date</th>
+                        <th className="py-2 text-right">Amount</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-stone-100 dark:divide-stone-800">
+                      {scopedPayments.map((p) => (
+                        <tr key={p.id}>
+                          <td className="py-2.5 pr-3 font-mono-tabular font-semibold">
+                            {p.booking_code || p.booking_id}
+                          </td>
+                          <td className="py-2.5 pr-3 text-xs uppercase font-semibold">
+                            {p.method === 'oyo' ? 'OYO Pay' : p.method}
+                          </td>
+                          <td className="py-2.5 pr-3 font-mono-tabular text-xs text-stone-500">
+                            {p.reference_no || '—'}
+                          </td>
+                          <td className="py-2.5 pr-3 font-mono-tabular text-xs text-stone-500">
+                            {p.paid_at.slice(0, 10)}
+                          </td>
+                          <td className="py-2.5 text-right font-mono-tabular font-semibold text-emerald-700 dark:text-emerald-400">
+                            {formatINR(p.amount)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: Walk-In / Desk Customer Entry Form */}
       {tab === 'entry' && (
         <form
           onSubmit={handleStaffBookingSubmit}
@@ -893,9 +1269,9 @@ export const StaffDashboardPage: React.FC = () => {
         </form>
       )}
 
-      {/* TAB 2: Check-In, Payments & Branch Records */}
+      {/* TAB 3: Check-In, Payments & Branch Records */}
       {tab === 'bookings' && (
-        <div className="space-y-4">
+        <div className="space-y-6">
           <div className="relative">
             <Search className="absolute left-3.5 top-3 h-4 w-4 text-stone-400" />
             <input
@@ -1050,47 +1426,228 @@ export const StaffDashboardPage: React.FC = () => {
               </tbody>
             </table>
           </div>
-        </div>
-      )}
 
-      {/* TAB 3: Branch Rooms Grid */}
-      {tab === 'rooms' && (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 md:grid-cols-6">
-          {branchRooms.map((r) => (
-            <div
-              key={r.id}
-              className={`rounded-xl border p-3 space-y-2 text-center ${
-                r.status === 'available'
-                  ? 'border-emerald-200 bg-emerald-50/50 dark:border-emerald-900 dark:bg-emerald-950/20'
-                  : r.status === 'occupied'
-                  ? 'border-amber-200 bg-amber-50/50 dark:border-amber-900 dark:bg-amber-950/20'
-                  : 'border-stone-200 bg-white dark:border-stone-800 dark:bg-stone-900'
-              }`}
-            >
-              <p className="font-mono-tabular text-base font-bold">Room {r.room_number}</p>
-              <select
-                value={r.status}
-                aria-label={`Status for Room ${r.room_number}`}
-                onChange={(e) =>
-                  updateRoomStatusInFirestore(r.id, e.target.value as RoomStatus).catch((err) =>
-                    setSubmitErr(formatReadableError(err))
-                  )
-                }
-                className="w-full rounded border border-stone-200 bg-white px-2 py-1 text-xs capitalize dark:border-stone-700 dark:bg-stone-950"
-              >
-                <option value="available">Available</option>
-                <option value="occupied">Occupied</option>
-                <option value="reserved">Reserved</option>
-                <option value="cleaning">Cleaning</option>
-                <option value="maintenance">Maintenance</option>
-              </select>
+          {/* Recent Check-In & Check-Out Audit Logs */}
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <div className="rounded-2xl border border-stone-200 bg-white p-5 space-y-3 dark:border-stone-800 dark:bg-stone-900">
+              <h3 className="font-display text-xl font-semibold">
+                Recent Check-Ins ({branchCheckins.length})
+              </h3>
+              {branchCheckins.length === 0 ? (
+                <p className="text-xs text-stone-500">No check-ins recorded yet.</p>
+              ) : (
+                <div className="divide-y divide-stone-100 text-xs dark:divide-stone-800">
+                  {branchCheckins.slice(0, 8).map((c) => (
+                    <div key={c.id} className="flex items-center justify-between py-2">
+                      <div>
+                        <p className="font-semibold">
+                          {c.customer_name} · {c.room_number ? `Room ${c.room_number}` : 'PG'}
+                        </p>
+                        <p className="text-stone-500">
+                          {c.booking_code} · By {c.checked_in_by_name}
+                        </p>
+                      </div>
+                      <span className="font-mono-tabular text-stone-500">
+                        {c.created_at.slice(0, 10)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
-          ))}
+
+            <div className="rounded-2xl border border-stone-200 bg-white p-5 space-y-3 dark:border-stone-800 dark:bg-stone-900">
+              <h3 className="font-display text-xl font-semibold">
+                Recent Check-Outs ({branchCheckouts.length})
+              </h3>
+              {branchCheckouts.length === 0 ? (
+                <p className="text-xs text-stone-500">No check-outs recorded yet.</p>
+              ) : (
+                <div className="divide-y divide-stone-100 text-xs dark:divide-stone-800">
+                  {branchCheckouts.slice(0, 8).map((c) => (
+                    <div key={c.id} className="flex items-center justify-between py-2">
+                      <div>
+                        <p className="font-semibold">
+                          {c.customer_name} · {c.room_number ? `Room ${c.room_number}` : 'PG'}
+                        </p>
+                        <p className="text-stone-500">
+                          {c.booking_code} · {c.room_condition.replace('_', ' ')}
+                        </p>
+                      </div>
+                      <span className="font-mono-tabular font-semibold text-emerald-700 dark:text-emerald-400">
+                        {formatINR(c.final_settled_amount)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
-      {/* TAB 4: Expenses & Daily Reports (Manager & Admin) */}
-      {tab === 'reports' && isManagerOrAdmin && (
+      {/* TAB 4: Branch Rooms & PG Wing Grid */}
+      {tab === 'rooms' && (
+        <div className="space-y-8">
+          <div>
+            <h2 className="font-display text-2xl font-semibold">
+              Standard Rooms ({branchRooms.length})
+            </h2>
+            <p className="text-xs text-stone-500">
+              Update live housekeeping and occupancy status across {activeBranch?.name}.
+            </p>
+            <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4 md:grid-cols-6">
+              {branchRooms.map((r) => (
+                <div
+                  key={r.id}
+                  className={`rounded-xl border p-3 space-y-2 text-center ${
+                    r.status === 'available'
+                      ? 'border-emerald-200 bg-emerald-50/50 dark:border-emerald-900 dark:bg-emerald-950/20'
+                      : r.status === 'occupied'
+                      ? 'border-amber-200 bg-amber-50/50 dark:border-amber-900 dark:bg-amber-950/20'
+                      : 'border-stone-200 bg-white dark:border-stone-800 dark:bg-stone-900'
+                  }`}
+                >
+                  <p className="font-mono-tabular text-base font-bold">Room {r.room_number}</p>
+                  <select
+                    value={r.status}
+                    aria-label={`Status for Room ${r.room_number}`}
+                    onChange={(e) =>
+                      updateRoomStatusInFirestore(r.id, e.target.value as RoomStatus).catch((err) =>
+                        setSubmitErr(formatReadableError(err))
+                      )
+                    }
+                    className="w-full rounded border border-stone-200 bg-white px-2 py-1 text-xs capitalize dark:border-stone-700 dark:bg-stone-950"
+                  >
+                    <option value="available">Available</option>
+                    <option value="occupied">Occupied</option>
+                    <option value="reserved">Reserved</option>
+                    <option value="cleaning">Cleaning</option>
+                    <option value="maintenance">Maintenance</option>
+                  </select>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {branchPgRooms.length > 0 && (
+            <div>
+              <h2 className="font-display text-2xl font-semibold">
+                Nahre PG Wing ({branchPgRooms.length} Rooms · Individual Beds)
+              </h2>
+              <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+                {branchPgRooms.map((pg) => (
+                  <div
+                    key={pg.id}
+                    className="rounded-xl border border-stone-200 bg-white p-4 space-y-3 dark:border-stone-800 dark:bg-stone-900"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono-tabular text-base font-bold">
+                        {pg.room_number}
+                      </span>
+                      <span className="text-xs text-stone-500">
+                        {pg.extra_beds_enabled ? 'Extra Beds Enabled' : 'Standard Only'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2 text-xs">
+                      {(pg.beds || []).map((bed) => (
+                        <div
+                          key={bed.id}
+                          className={`rounded-lg border px-2 py-1.5 text-center ${
+                            bed.status === 'available'
+                              ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300'
+                              : 'border-stone-200 bg-stone-100 text-stone-500 dark:border-stone-800 dark:bg-stone-800'
+                          }`}
+                        >
+                          <p className="font-semibold">{bed.bed_code}</p>
+                          <p className="capitalize">{bed.status}</p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 5: Branch Customer Directory */}
+      {tab === 'customers' && (
+        <div className="space-y-4">
+          <div className="relative">
+            <Search className="absolute left-3.5 top-3 h-4 w-4 text-stone-400" />
+            <input
+              type="text"
+              value={customerSearch}
+              onChange={(e) => setCustomerSearch(e.target.value)}
+              placeholder="Search branch guests by name, mobile, email, or Aadhaar..."
+              className="w-full rounded-xl border border-stone-300 bg-white py-2.5 pl-10 pr-4 text-sm dark:border-stone-700 dark:bg-stone-900"
+            />
+          </div>
+
+          {/* Mobile Cards */}
+          <div className="space-y-3 sm:hidden">
+            {filteredCustomers.map((c) => {
+              const staysCount = branchBookings.filter((b) => b.customer_id === c.id).length;
+              return (
+                <div
+                  key={c.id}
+                  className="rounded-xl border border-stone-200 bg-white p-4 space-y-1.5 text-xs dark:border-stone-800 dark:bg-stone-900"
+                >
+                  <div className="flex items-center justify-between">
+                    <p className="text-sm font-semibold">{c.full_name}</p>
+                    <span className="font-mono-tabular text-stone-500">{staysCount} stays</span>
+                  </div>
+                  <p className="font-mono-tabular text-stone-600 dark:text-stone-400">
+                    {c.mobile} {c.aadhaar_masked ? `· ${c.aadhaar_masked}` : ''}
+                  </p>
+                  {c.address && <p className="text-stone-500">{c.address}</p>}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Desktop Table */}
+          <div className="hidden sm:block overflow-x-auto rounded-2xl border border-stone-200 bg-white dark:border-stone-800 dark:bg-stone-900">
+            <table className="w-full text-left text-sm">
+              <thead className="border-b border-stone-200 bg-stone-50 text-xs text-stone-500 dark:border-stone-800 dark:bg-stone-950">
+                <tr>
+                  <th className="px-4 py-3">Guest Name</th>
+                  <th className="px-4 py-3">Mobile</th>
+                  <th className="px-4 py-3">Aadhaar (Masked)</th>
+                  <th className="px-4 py-3">Address</th>
+                  <th className="px-4 py-3 text-right">Bookings</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-stone-100 dark:divide-stone-800">
+                {filteredCustomers.map((c) => {
+                  const staysCount = branchBookings.filter((b) => b.customer_id === c.id).length;
+                  return (
+                    <tr key={c.id}>
+                      <td className="px-4 py-3">
+                        <p className="font-medium">{c.full_name}</p>
+                        {c.email && <p className="text-xs text-stone-500">{c.email}</p>}
+                      </td>
+                      <td className="px-4 py-3 font-mono-tabular text-xs">{c.mobile}</td>
+                      <td className="px-4 py-3 font-mono-tabular text-xs text-stone-500">
+                        {c.aadhaar_masked || '—'}
+                      </td>
+                      <td className="px-4 py-3 text-xs text-stone-500">{c.address || '—'}</td>
+                      <td className="px-4 py-3 text-right font-mono-tabular font-semibold">
+                        {staysCount}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 6: Expenses & Daily Reports (Staff, Manager & Admin) */}
+      {tab === 'reports' && (
         <div className="space-y-6">
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
             <form
@@ -1210,6 +1767,39 @@ export const StaffDashboardPage: React.FC = () => {
             </div>
           </div>
 
+          {/* Branch Expenses Ledger */}
+          <div className="rounded-2xl border border-stone-200 bg-white p-5 dark:border-stone-800 dark:bg-stone-900">
+            <h3 className="font-display text-xl font-semibold">
+              Branch Expense Ledger ({branchExpenses.length})
+            </h3>
+            {branchExpenses.length === 0 ? (
+              <p className="mt-2 text-xs text-stone-500">No expenses recorded for this branch yet.</p>
+            ) : (
+              <div className="mt-3 divide-y divide-stone-100 text-xs dark:divide-stone-800">
+                {branchExpenses.map((e) => (
+                  <div
+                    key={e.id}
+                    className="flex flex-col justify-between gap-1 py-2.5 sm:flex-row sm:items-center"
+                  >
+                    <div>
+                      <p className="font-semibold">
+                        {e.category} — {e.description}
+                      </p>
+                      <p className="text-stone-500">
+                        {e.expense_date} · {e.payment_method.toUpperCase()}
+                        {e.recorded_by_name ? ` · By ${e.recorded_by_name}` : ''}
+                      </p>
+                    </div>
+                    <p className="font-mono-tabular font-bold text-stone-900 dark:text-stone-100">
+                      {formatINR(e.amount)}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Saved Daily Closeout Reports */}
           <div className="rounded-2xl border border-stone-200 bg-white p-5 dark:border-stone-800 dark:bg-stone-900">
             <h3 className="font-display text-xl font-semibold">Saved Daily Reports</h3>
             <div className="mt-3 divide-y divide-stone-100 text-xs dark:divide-stone-800">

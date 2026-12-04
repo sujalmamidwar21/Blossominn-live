@@ -482,7 +482,7 @@ service cloud.firestore {
 
     // 2. STAFF INVITES (Admin provisions Manager & Staff Google emails)
     match /staff_invites/{inviteId} {
-      allow get: if isValidId(inviteId) && (isAdmin() || (isVerified() && (resource == null || existing().email == request.auth.token.email)));
+      allow get: if isValidId(inviteId) && (isAdmin() || (isVerified() && (resource == null || existing().email.lower() == request.auth.token.email.lower())));
       allow list: if isAdmin() || (isVerified() && existing().email == request.auth.token.email);
       allow create: if isValidId(inviteId)
         && isAdmin()
@@ -520,7 +520,7 @@ service cloud.firestore {
           isAdmin() ||
           (
             request.auth.uid == userId &&
-            incoming().email == request.auth.token.email &&
+            incoming().email.lower() == request.auth.token.email.lower() &&
             incoming().is_active == true &&
             (
               (incoming().role == 'customer' && incoming().branch_id == 'public') ||
@@ -529,7 +529,7 @@ service cloud.firestore {
                 incoming().invite_id is string &&
                 isValidId(incoming().invite_id) &&
                 exists(/databases/$(database)/documents/staff_invites/$(incoming().invite_id)) &&
-                get(/databases/$(database)/documents/staff_invites/$(incoming().invite_id)).data.email == request.auth.token.email &&
+                get(/databases/$(database)/documents/staff_invites/$(incoming().invite_id)).data.email.lower() == request.auth.token.email.lower() &&
                 get(/databases/$(database)/documents/staff_invites/$(incoming().invite_id)).data.is_active == true &&
                 incoming().role == get(/databases/$(database)/documents/staff_invites/$(incoming().invite_id)).data.role &&
                 incoming().branch_id == get(/databases/$(database)/documents/staff_invites/$(incoming().invite_id)).data.branch_id
@@ -553,6 +553,21 @@ service cloud.firestore {
             incoming().branch_id == existing().branch_id &&
             incoming().is_active == existing().is_active &&
             incoming().diff(existing()).affectedKeys().hasOnly(['full_name', 'mobile', 'address', 'updatedAt'])
+          ) ||
+          (
+            request.auth.uid == userId &&
+            existing().role == 'customer' &&
+            existing().is_active == true &&
+            incoming().is_active == true &&
+            'invite_id' in incoming() &&
+            incoming().invite_id is string &&
+            isValidId(incoming().invite_id) &&
+            exists(/databases/$(database)/documents/staff_invites/$(incoming().invite_id)) &&
+            get(/databases/$(database)/documents/staff_invites/$(incoming().invite_id)).data.email.lower() == request.auth.token.email.lower() &&
+            get(/databases/$(database)/documents/staff_invites/$(incoming().invite_id)).data.is_active == true &&
+            incoming().role == get(/databases/$(database)/documents/staff_invites/$(incoming().invite_id)).data.role &&
+            incoming().branch_id == get(/databases/$(database)/documents/staff_invites/$(incoming().invite_id)).data.branch_id &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'branch_id', 'staff_code', 'invite_id', 'mobile', 'full_name', 'updatedAt'])
           )
         );
 
@@ -900,13 +915,12 @@ service cloud.firestore {
       allow delete: if false;
     }
 
-    // 14. EXPENSES (Manager & Admin only; Staff cannot tamper with expenses)
+    // 14. EXPENSES (Branch Staff, Manager & Admin; immutable once recorded, Admin delete only)
     match /expenses/{expenseId} {
-      allow get: if isValidId(expenseId) && isVerified() && (
-        isAdmin() || (isManager() && canAccessBranch(existing().branch_id))
-      );
+      allow get: if isValidId(expenseId) && isVerified() && canAccessBranch(existing().branch_id);
       allow list: if isVerified() && (
-        isAdmin() || (isManager() && (assignedBranchId() == 'all' || existing().branch_id == assignedBranchId()))
+        isAdmin() ||
+        ((isManager() || isStaff()) && (assignedBranchId() == 'all' || existing().branch_id == assignedBranchId()))
       );
       allow create: if isValidId(expenseId)
         && isVerified()
@@ -914,19 +928,18 @@ service cloud.firestore {
         && incoming().id == expenseId
         && incoming().recorded_by == request.auth.uid
         && exists(/databases/$(database)/documents/branches/$(incoming().branch_id))
-        && (isAdmin() || (isManager() && canAccessBranch(incoming().branch_id)))
+        && canAccessBranch(incoming().branch_id)
         && incoming().createdAt == request.time;
       allow update: if false;
       allow delete: if isValidId(expenseId) && isAdmin();
     }
 
-    // 15. DAILY REPORTS (Manager & Admin daily closeout ledger)
+    // 15. DAILY REPORTS (Branch Staff, Manager & Admin daily closeout ledger)
     match /daily_reports/{reportId} {
-      allow get: if isValidId(reportId) && isVerified() && (
-        isAdmin() || (isManager() && canAccessBranch(existing().branch_id))
-      );
+      allow get: if isValidId(reportId) && isVerified() && canAccessBranch(existing().branch_id);
       allow list: if isVerified() && (
-        isAdmin() || (isManager() && (assignedBranchId() == 'all' || existing().branch_id == assignedBranchId()))
+        isAdmin() ||
+        ((isManager() || isStaff()) && (assignedBranchId() == 'all' || existing().branch_id == assignedBranchId()))
       );
       allow create: if isValidId(reportId)
         && isVerified()
@@ -934,7 +947,7 @@ service cloud.firestore {
         && incoming().id == reportId
         && incoming().generated_by == request.auth.uid
         && exists(/databases/$(database)/documents/branches/$(incoming().branch_id))
-        && (isAdmin() || (isManager() && canAccessBranch(incoming().branch_id)))
+        && canAccessBranch(incoming().branch_id)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(reportId)
@@ -945,7 +958,7 @@ service cloud.firestore {
         && incoming().report_date == existing().report_date
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && (isAdmin() || (isManager() && canAccessBranch(existing().branch_id)));
+        && canAccessBranch(existing().branch_id);
       allow delete: if isValidId(reportId) && isAdmin();
     }
 
