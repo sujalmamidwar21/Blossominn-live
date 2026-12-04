@@ -161,6 +161,14 @@ export const MyBookingsPage: React.FC = () => {
           <div className="space-y-3 sm:hidden">
             {bookings.map((b) => {
               const branch = branches.find((br) => br.id === b.branch_id);
+              const showRoomNumber = user.role !== 'customer';
+              const allocationText = showRoomNumber
+                ? b.room_number
+                  ? `Room ${b.room_number}`
+                  : b.pg_room_number
+                : b.booking_type === 'pg'
+                ? `PG Stay (${b.pg_bed_ids?.length || 1} Bed)`
+                : `${b.rooms_count} Room · Assigned at Reception`;
               return (
                 <div
                   key={b.id}
@@ -173,8 +181,7 @@ export const MyBookingsPage: React.FC = () => {
                     </span>
                   </div>
                   <p className="text-xs text-stone-600 dark:text-stone-400">
-                    {branch?.slug === 'nahre' ? 'Nahre' : 'Dhankawadi'} ·{' '}
-                    {b.room_number ? `Room ${b.room_number}` : b.pg_room_number}
+                    {branch?.slug === 'nahre' ? 'Nahre' : 'Dhankawadi'} · {allocationText}
                   </p>
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-mono-tabular">
@@ -182,7 +189,7 @@ export const MyBookingsPage: React.FC = () => {
                       {new Date(b.check_out_at).toLocaleDateString()}
                     </span>
                     <span className="font-mono-tabular font-semibold">
-                      {formatINR(b.total_amount)}
+                      Total {formatINR(b.total_amount)} · Due {formatINR(b.remaining_amount)}
                     </span>
                   </div>
                   <div className="flex items-center gap-3 pt-1">
@@ -216,9 +223,9 @@ export const MyBookingsPage: React.FC = () => {
                 <tr>
                   <th className="px-4 py-3">Booking ID</th>
                   <th className="px-4 py-3">Branch</th>
-                  <th className="px-4 py-3">Room / Bed</th>
+                  <th className="px-4 py-3">Accommodation</th>
                   <th className="px-4 py-3">Check-In / Out</th>
-                  <th className="px-4 py-3">Amount</th>
+                  <th className="px-4 py-3">Total / Remaining</th>
                   <th className="px-4 py-3">Status</th>
                   <th className="px-4 py-3 text-right">Actions</th>
                 </tr>
@@ -226,6 +233,16 @@ export const MyBookingsPage: React.FC = () => {
               <tbody className="divide-y divide-stone-100 dark:divide-stone-800">
                 {bookings.map((b) => {
                   const branch = branches.find((br) => br.id === b.branch_id);
+                  const showRoomNumber = user.role !== 'customer';
+                  const allocationText = showRoomNumber
+                    ? b.room_number
+                      ? `Room ${b.room_number}`
+                      : `${b.pg_room_number} (${b.pg_bed_codes?.join(', ')})`
+                    : b.booking_type === 'pg'
+                    ? `PG Stay (${b.pg_bed_ids?.length || 1} Bed${
+                        (b.pg_bed_ids?.length || 1) > 1 ? 's' : ''
+                      })`
+                    : `${b.rooms_count} Room (Assigned at Check-In)`;
                   return (
                     <tr key={b.id}>
                       <td className="px-4 py-3 font-mono-tabular font-semibold">
@@ -234,17 +251,16 @@ export const MyBookingsPage: React.FC = () => {
                       <td className="px-4 py-3">
                         {branch?.slug === 'nahre' ? 'Nahre' : 'Dhankawadi'}
                       </td>
-                      <td className="px-4 py-3 font-mono-tabular">
-                        {b.room_number
-                          ? `Room ${b.room_number}`
-                          : `${b.pg_room_number} (${b.pg_bed_codes?.join(', ')})`}
-                      </td>
+                      <td className="px-4 py-3 text-xs font-medium">{allocationText}</td>
                       <td className="px-4 py-3 font-mono-tabular text-xs">
                         {new Date(b.check_in_at).toLocaleDateString()} →{' '}
                         {new Date(b.check_out_at).toLocaleDateString()}
                       </td>
-                      <td className="px-4 py-3 font-mono-tabular font-semibold">
-                        {formatINR(b.total_amount)}
+                      <td className="px-4 py-3 font-mono-tabular">
+                        <div className="font-semibold">{formatINR(b.total_amount)}</div>
+                        <div className="text-[11px] text-[#9A7426] dark:text-[#C59B43]">
+                          Remaining: {formatINR(b.remaining_amount)}
+                        </div>
                       </td>
                       <td className="px-4 py-3 text-xs capitalize">
                         {b.status.replace('_', ' ')} · {b.payment_status.replace('_', ' ')}

@@ -192,7 +192,7 @@ export const HomePage: React.FC = () => {
             </h2>
           </div>
           <p className="max-w-md text-sm text-stone-600 dark:text-stone-400">
-            Live availability, dedicated room numbering, and transparent branch-specific pricing.
+            Live room availability counts, transparent branch-specific pricing, and an automatic 10% coupon discount on every booking.
           </p>
         </div>
 
@@ -744,71 +744,83 @@ export const BranchPage: React.FC<{ slug: 'dhankawadi' | 'nahre' }> = ({ slug })
         </div>
       </section>
 
-      {/* Standard Rooms Inventory */}
+      {/* Standard Rooms Availability Summary (No room numbers shown to guests) */}
       <section>
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="font-display text-2xl font-semibold text-stone-950 dark:text-stone-50">
-            Standard Rooms ({branchRooms.length})
+            Available Rooms ({branchRooms.filter((r) => r.status === 'available').length} of{' '}
+            {branchRooms.length} Available Now)
           </h2>
-          <p className="font-mono-tabular text-xs text-stone-500 dark:text-stone-400">
-            {branchRooms.filter((r) => r.status === 'available').length} Available Now
+          <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
+            10% Coupon Discount (BLOSSOM10) Applied at Booking
           </p>
         </div>
 
-        <div className="mt-4 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
-          {branchRooms.map((room) => (
+        <div className="mt-4 grid grid-cols-1 gap-6 md:grid-cols-2">
+          {Array.from(
+            branchRooms.reduce((map, room) => {
+              const key = room.room_type;
+              const existing = map.get(key) || { sample: room, total: 0, available: 0 };
+              existing.total += 1;
+              if (room.status === 'available') existing.available += 1;
+              map.set(key, existing);
+              return map;
+            }, new Map<string, { sample: Room; total: number; available: number }>())
+          ).map(([roomType, group]) => (
             <div
-              key={room.id}
-              className="flex flex-col overflow-hidden rounded-xl border border-stone-200 bg-white dark:border-stone-800 dark:bg-stone-900"
+              key={roomType}
+              className="flex flex-col overflow-hidden rounded-2xl border border-stone-200 bg-white dark:border-stone-800 dark:bg-stone-900"
             >
-              <div className="aspect-[16/10] bg-stone-900">
+              <div className="aspect-[16/9] overflow-hidden bg-stone-900">
                 <RoomPhoto
-                  src={room.image_url}
-                  alt={`Room ${room.room_number}`}
+                  src={group.sample.image_url}
+                  alt={roomType}
                   className="h-full w-full"
                 />
               </div>
-              <div className="flex flex-1 flex-col justify-between p-4">
+              <div className="flex flex-1 flex-col justify-between p-5">
                 <div>
-                  <div className="flex items-center justify-between">
-                    <span className="font-mono-tabular text-base font-semibold text-stone-900 dark:text-stone-100">
-                      Room {room.room_number}
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-display text-2xl font-semibold text-stone-900 dark:text-stone-100">
+                      {roomType}
                     </span>
                     <span
-                      className={`text-xs font-semibold capitalize ${
-                        room.status === 'available'
+                      className={`font-mono-tabular text-xs font-semibold ${
+                        group.available > 0
                           ? 'text-emerald-700 dark:text-emerald-400'
-                          : room.status === 'occupied'
-                          ? 'text-amber-700 dark:text-amber-400'
-                          : 'text-stone-500'
+                          : 'text-amber-700 dark:text-amber-400'
                       }`}
                     >
-                      {room.status}
+                      {group.available} / {group.total} Available Now
                     </span>
                   </div>
-                  <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">
-                    {room.room_type} · Floor {room.floor} · Max {room.max_guests} guests
+                  <p className="mt-1.5 text-xs text-stone-500 dark:text-stone-400">
+                    {group.sample.is_ac ? 'Air-Conditioned' : 'Non-AC Ventilated'} · Max{' '}
+                    {group.sample.max_guests} guests · Assigned privately at reception
+                  </p>
+                  <p className="mt-2 text-sm text-stone-600 dark:text-stone-300">
+                    {group.sample.description}
                   </p>
                 </div>
 
-                <div className="mt-4 flex items-center gap-2">
+                <div className="mt-5 flex items-center gap-3">
                   <button
                     type="button"
                     onClick={() =>
-                      navigate('room-details', { branchId: branch.id, room })
+                      navigate('room-details', { branchId: branch.id, room: group.sample })
                     }
-                    className="flex-1 rounded-lg border border-stone-300 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50 dark:border-stone-700 dark:text-stone-200"
+                    className="flex-1 rounded-lg border border-stone-300 py-2 text-xs font-medium text-stone-700 hover:bg-stone-50 dark:border-stone-700 dark:text-stone-200"
                   >
-                    Details
+                    View Amenities
                   </button>
                   <button
                     type="button"
                     onClick={() =>
-                      navigate('booking', { branchId: branch.id, room })
+                      navigate('booking', { branchId: branch.id, room: group.sample })
                     }
-                    className="flex-1 rounded-lg bg-[#171412] py-1.5 text-xs font-medium text-white dark:bg-[#C59B43] dark:text-stone-950"
+                    className="flex-1 rounded-lg bg-[#171412] py-2 text-xs font-semibold text-white dark:bg-[#C59B43] dark:text-stone-950"
                   >
-                    Book
+                    Book {group.sample.is_ac ? 'AC Room' : 'Room'}
                   </button>
                 </div>
               </div>
@@ -817,54 +829,48 @@ export const BranchPage: React.FC<{ slug: 'dhankawadi' | 'nahre' }> = ({ slug })
         </div>
       </section>
 
-      {/* PG Management Showcase for Nahre */}
+      {/* PG Availability Summary for Nahre (No PG room numbers exposed to customers) */}
       {branch.has_pg && (
         <section>
-          <h2 className="font-display text-2xl font-semibold text-stone-950 dark:text-stone-50">
-            Nahre PG Wing ({branchPgRooms.length} PG Rooms · Individual Beds)
-          </h2>
-          <p className="mt-1 text-sm text-stone-600 dark:text-stone-400">
-            Each PG room includes 3 standard beds plus up to 2 Admin-permitted extra beds.
-          </p>
-
-          <div className="mt-5 grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
-            {branchPgRooms.map((pg) => (
-              <div
-                key={pg.id}
-                className="rounded-xl border border-stone-200 bg-white p-5 dark:border-stone-800 dark:bg-stone-900"
-              >
-                <div className="flex items-center justify-between">
-                  <h3 className="font-mono-tabular text-lg font-semibold text-stone-900 dark:text-stone-100">
-                    {pg.room_number}
-                  </h3>
-                  <span className="text-xs text-stone-500">
-                    Floor {pg.floor} · {pg.extra_beds_enabled ? 'Extra beds open' : 'Standard only'}
-                  </span>
-                </div>
-                <div className="mt-4 grid grid-cols-3 gap-2">
-                  {(pg.beds || []).map((bed) => (
-                    <div
-                      key={bed.id}
-                      className={`rounded-lg border px-2.5 py-2 text-center text-xs ${
-                        bed.status === 'available' && (!bed.is_extra_bed || bed.is_permitted)
-                          ? 'border-emerald-200 bg-emerald-50/70 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300'
-                          : 'border-stone-200 bg-stone-100 text-stone-500 dark:border-stone-800 dark:bg-stone-800'
-                      }`}
-                    >
-                      <p className="font-semibold">{bed.bed_code}</p>
-                      <p className="mt-0.5 text-[11px] capitalize">{bed.status}</p>
-                    </div>
-                  ))}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => navigate('booking', { branchId: branch.id })}
-                  className="mt-4 w-full rounded-lg bg-[#171412] py-2 text-xs font-semibold text-white dark:bg-[#C59B43] dark:text-stone-950"
-                >
-                  Book PG Bed in {pg.room_number}
-                </button>
+          <div className="rounded-2xl border border-stone-200 bg-white p-6 dark:border-stone-800 dark:bg-stone-900">
+            <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+              <div>
+                <h2 className="font-display text-2xl font-semibold text-stone-950 dark:text-stone-50">
+                  Nahre PG Wing Availability
+                </h2>
+                <p className="mt-1 text-sm text-stone-600 dark:text-stone-400">
+                  Clean student &amp; working-professional PG rooms with Wi-Fi, wardrobe, study desk, and RO water.
+                </p>
               </div>
-            ))}
+              <div className="text-left sm:text-right">
+                <p className="font-mono-tabular text-2xl font-bold text-emerald-700 dark:text-emerald-400">
+                  {branchPgRooms.reduce(
+                    (sum, pg) =>
+                      sum +
+                      (pg.beds || []).filter(
+                        (b) => b.status === 'available' && (!b.is_extra_bed || b.is_permitted)
+                      ).length,
+                    0
+                  )}{' '}
+                  Beds Available Now
+                </p>
+                <p className="text-xs text-stone-500 dark:text-stone-400">
+                  Across {branchPgRooms.length} PG Suites · Room assigned at check-in
+                </p>
+              </div>
+            </div>
+            <div className="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-stone-100 pt-4 dark:border-stone-800">
+              <p className="text-xs text-stone-600 dark:text-stone-400">
+                10% coupon discount (BLOSSOM10) automatically applied on PG reservations.
+              </p>
+              <button
+                type="button"
+                onClick={() => navigate('booking', { branchId: branch.id })}
+                className="rounded-lg bg-[#171412] px-5 py-2.5 text-xs font-semibold text-white dark:bg-[#C59B43] dark:text-stone-950"
+              >
+                Book PG Bed or Full Suite
+              </button>
+            </div>
           </div>
         </section>
       )}
@@ -908,7 +914,7 @@ export const RoomDetailsPage: React.FC = () => {
         <div className="overflow-hidden rounded-2xl border border-stone-200 bg-stone-900 lg:col-span-7 dark:border-stone-800">
           <RoomPhoto
             src={room.image_url}
-            alt={`Room ${room.room_number}`}
+            alt={room.room_type}
             className="h-80 w-full lg:h-full lg:min-h-[380px]"
           />
         </div>
@@ -917,10 +923,19 @@ export const RoomDetailsPage: React.FC = () => {
           <div className="space-y-4">
             <div>
               <p className="text-xs text-stone-500 dark:text-stone-400">
-                {branch?.name} · Floor {room.floor}
+                {branch?.name} ·{' '}
+                {
+                  rooms.filter(
+                    (r) =>
+                      r.branch_id === room.branch_id &&
+                      r.room_type === room.room_type &&
+                      r.status === 'available'
+                  ).length
+                }{' '}
+                Rooms Available Now
               </p>
               <h1 className="mt-1 font-display text-3xl font-semibold text-stone-950 dark:text-stone-50">
-                Room {room.room_number} — {room.room_type}
+                {room.room_type}
               </h1>
             </div>
 
@@ -940,6 +955,10 @@ export const RoomDetailsPage: React.FC = () => {
                 <span className="font-mono-tabular font-semibold">
                   {formatINR(threeHour?.amount || 0)}
                 </span>
+              </div>
+              <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+                <span>Coupon Discount (BLOSSOM10)</span>
+                <span className="font-mono-tabular font-semibold">10% OFF Always</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-stone-500">Maximum Occupancy</span>
@@ -971,7 +990,7 @@ export const RoomDetailsPage: React.FC = () => {
             }
             className="mt-6 w-full rounded-lg bg-[#171412] py-3 text-sm font-semibold text-white transition hover:bg-stone-800 dark:bg-[#C59B43] dark:text-stone-950"
           >
-            Book Room {room.room_number}
+            Book {room.room_type}
           </button>
         </div>
       </div>

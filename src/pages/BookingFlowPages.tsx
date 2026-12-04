@@ -2,19 +2,25 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   AlertCircle,
+  BedDouble,
   CheckCircle2,
   CreditCard,
   Printer,
   ShieldCheck,
+  Tag,
 } from 'lucide-react';
 import { useApp } from '../contexts/AppContext';
 import { formatReadableError } from '../lib/firestoreErrors';
 import { createBookingAtomic, recordPaymentAtomic } from '../services/firestoreLodge';
 import {
+  DEFAULT_COUPON_CODE,
+  DEFAULT_COUPON_DISCOUNT_PERCENT,
   calculateBookingQuote,
+  calculatePaymentBreakdown,
   computeStayWindow,
   formatINR,
   hasRoomLockCollision,
+  type PaymentPlanOption,
 } from '../utils/bookingRules';
 import type { BookingType, PaymentMethod } from '../types/lodge';
 import { BLOSSOM_LOGO_PATH } from '../data/blossomAssets';
@@ -42,12 +48,15 @@ export const BookingPage: React.FC = () => {
   const [checkInDate, setCheckInDate] = useState(today);
   const [checkInTime, setCheckInTime] = useState('12:00');
   const [checkOutDate, setCheckOutDate] = useState(tomorrow);
+  const [roomPreference, setRoomPreference] = useState<'any' | 'ac' | 'non_ac'>(
+    selectedRoom ? (selectedRoom.is_ac ? 'ac' : 'non_ac') : 'any'
+  );
   const [selectedRoomId, setSelectedRoomId] = useState<string>(selectedRoom?.id || '');
-  const [selectedPgRoomId, setSelectedPgRoomId] = useState<string>('pg-room-1');
-  const [selectedBedIds, setSelectedBedIds] = useState<string[]>([]);
   const [pgFullRoom, setPgFullRoom] = useState(false);
+  const [pgBedsCount, setPgBedsCount] = useState<number>(1);
   const [guestsCount, setGuestsCount] = useState(1);
   const [extraBedsCount, setExtraBedsCount] = useState(0);
+  const [paymentPlan, setPaymentPlan] = useState<PaymentPlanOption>('partial');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('upi');
   const [advancePaid, setAdvancePaid] = useState<number>(0);
   const [paymentReference, setPaymentReference] = useState('');
@@ -112,6 +121,10 @@ export const BookingPage: React.FC = () => {
           !hasRoomLockCollision(r.id, window.checkInAt, window.checkOutAt, roomLocks),
       }));
 
+    const availableRooms = branchRooms.filter((r) => r.is_available_for_window);
+    const availableAcRooms = availableRooms.filter((r) => r.is_ac);
+    const availableNonAcRooms = availableRooms.filter((r) => !r.is_ac);
+
     const branchPgRooms = pgRooms
       .filter((pg) => pg.branch_id === branchId && pg.is_active)
       .map((pg) => {
@@ -121,36 +134,104 @@ export const BookingPage: React.FC = () => {
           window.checkOutAt,
           roomLocks
         );
+        const beds = (pg.beds || []).map((bed) => ({
+          ...bed,
+          is_available_for_window:
+            !roomLocked &&
+            bed.status === 'available' &&
+            (!bed.is_extra_bed || (pg.extra_beds_enabled && bed.is_permitted)),
+        }));
+        const availableStandardBeds = beds.filter(
+          (b) => !b.is_extra_bed && b.is_available_for_window
+        );
+        const availableAllBeds = beds.filter((b) => b.is_available_for_window);
         return {
           ...pg,
-          beds: (pg.beds || []).map((bed) => ({
-            ...bed,
-            is_available_for_window:
-              !roomLocked &&
-              bed.status === 'available' &&
-              (!bed.is_extra_bed || (pg.extra_beds_enabled && bed.is_permitted)),
-          })),
+          beds,
+          roomLocked,
+          availableStandardBeds,
+          availableAllBeds,
         };
       });
+
+    const totalAvailablePgBeds = branchPgRooms.reduce(
+      (sum, pg) => sum + pg.availableAllBeds.length,
+      0
+    );
+    const totalAvailableFullPgRooms = branchPgRooms.filter(
+      (pg) => !pg.roomLocked && pg.availableStandardBeds.length >= pg.standard_beds_count
+    ).length;
 
     return {
       window,
       rooms: branchRooms,
+      availableRooms,
+      availableAcRooms,
+      availableNonAcRooms,
       pgRooms: branchPgRooms,
+      totalAvailablePgBeds,
+      totalAvailableFullPgRooms,
     };
   }, [branchId, bookingType, checkInDate, checkInTime, checkOutDate, rooms, pgRooms, roomLocks]);
 
+  // Reset room preference if selected preference isn't available on the chosen branch
+  useEffect(() => {
+    if (
+      roomPreference === 'non_ac' &&
+      availability.rooms.length > 0 &&
+      availability.rooms.every((r) => r.is_ac)
+    ) {
+      setRoomPreference('any');
+    }
+  }, [availability.rooms, roomPreference]);
+
+  // Quietly auto-assign an available room behind the scenes (customers never see room numbers)
   useEffect(() => {
     if (bookingType !== 'pg') {
-      const currentValid = availability.rooms.some(
-        (r) => r.id === selectedRoomId && r.is_available_for_window
-      );
-      if (!currentValid) {
-        const firstFree = availability.rooms.find((r) => r.is_available_for_window);
-        setSelectedRoomId(firstFree?.id || '');
+      const candidatePool =
+        roomPreference === 'ac'
+          ? availability.availableAcRooms
+          : roomPreference === 'non_ac'
+          ? availability.availableNonAcRooms
+          : availability.availableRooms;
+
+      const currentStillValid = candidatePool.some((r) => r.id === selectedRoomId);
+      if (!currentStillValid) {
+        setSelectedRoomId(candidatePool[0]?.id || '');
       }
     }
-  }, [availability.rooms, bookingType, selectedRoomId]);
+  }, [
+    availability.availableRooms,
+    availability.availableAcRooms,
+    availability.availableNonAcRooms,
+    bookingType,
+    roomPreference,
+    selectedRoomId,
+  ]);
+
+  // Auto-select PG room & beds behind the scenes matching requested bed count
+  const autoAssignedPg = useMemo(() => {
+    if (bookingType !== 'pg') return null;
+    if (pgFullRoom) {
+      const fullCandidate = availability.pgRooms.find(
+        (pg) => !pg.roomLocked && pg.availableStandardBeds.length >= pg.standard_beds_count
+      );
+      if (!fullCandidate) return null;
+      return {
+        pgRoom: fullCandidate,
+        beds: fullCandidate.availableStandardBeds.slice(0, fullCandidate.standard_beds_count),
+      };
+    }
+    const desiredCount = Math.max(1, pgBedsCount);
+    const candidate = availability.pgRooms.find(
+      (pg) => pg.availableAllBeds.length >= desiredCount
+    );
+    if (!candidate) return null;
+    return {
+      pgRoom: candidate,
+      beds: candidate.availableAllBeds.slice(0, desiredCount),
+    };
+  }, [availability.pgRooms, bookingType, pgFullRoom, pgBedsCount]);
 
   const quote = useMemo(() => {
     try {
@@ -165,12 +246,24 @@ export const BookingPage: React.FC = () => {
         bookingType,
         pricingRules: branchPricing,
         nightsOrUnits: w.nightsOrUnits,
-        selectedBedsCount: Math.max(1, selectedBedIds.length),
+        selectedBedsCount: Math.max(1, pgBedsCount),
         extraBedsCount,
         pgFullRoom,
+        discountPercent: DEFAULT_COUPON_DISCOUNT_PERCENT,
+        couponCode: DEFAULT_COUPON_CODE,
       });
     } catch {
-      return { unitPrice: 0, extraBedUnitPrice: 0, totalAmount: 0 };
+      return {
+        unitPrice: 0,
+        extraBedUnitPrice: 0,
+        baseAmount: 0,
+        extraBedAmount: 0,
+        subtotalAmount: 0,
+        couponCode: DEFAULT_COUPON_CODE,
+        discountPercent: DEFAULT_COUPON_DISCOUNT_PERCENT,
+        discountAmount: 0,
+        totalAmount: 0,
+      };
     }
   }, [
     branchId,
@@ -179,16 +272,28 @@ export const BookingPage: React.FC = () => {
     checkInTime,
     checkOutDate,
     pricing,
-    selectedBedIds.length,
+    pgBedsCount,
     extraBedsCount,
     pgFullRoom,
   ]);
 
-  const toggleBed = (bedId: string) => {
-    setSelectedBedIds((prev) =>
-      prev.includes(bedId) ? prev.filter((id) => id !== bedId) : [...prev, bedId]
-    );
-  };
+  // Clamp custom advance if total amount drops below it
+  useEffect(() => {
+    if (advancePaid > quote.totalAmount) {
+      setAdvancePaid(quote.totalAmount);
+    }
+  }, [quote.totalAmount, advancePaid]);
+
+  const paymentSummary = useMemo(
+    () =>
+      calculatePaymentBreakdown({
+        totalAmount: quote.totalAmount,
+        paymentPlan,
+        customAdvance: advancePaid,
+        isPostConfirmSettlement: paymentMethod === 'online',
+      }),
+    [quote.totalAmount, paymentPlan, advancePaid, paymentMethod]
+  );
 
   const handleGoogleAuth = async () => {
     setSigningIn(true);
@@ -218,17 +323,20 @@ export const BookingPage: React.FC = () => {
         );
       }
       if (bookingType !== 'pg' && !selectedRoomId) {
-        throw new Error('No rooms are available for the selected dates and branch.');
+        throw new Error('No rooms are available for the selected dates and room preference.');
       }
-      if (bookingType === 'pg' && !pgFullRoom && selectedBedIds.length === 0) {
-        throw new Error('Select at least one available PG bed or choose Full PG Room.');
+      if (bookingType === 'pg' && !autoAssignedPg) {
+        throw new Error(
+          pgFullRoom
+            ? 'No full PG rooms are available for the selected dates.'
+            : 'Not enough PG beds are available for the selected dates.'
+        );
       }
 
       const chosenRoom = availability.rooms.find((r) => r.id === selectedRoomId);
-      const chosenPgRoom = availability.pgRooms.find((r) => r.id === selectedPgRoomId);
-      const chosenBedCodes = (chosenPgRoom?.beds || [])
-        .filter((b) => selectedBedIds.includes(b.id))
-        .map((b) => b.bed_code);
+      const chosenPgRoom = autoAssignedPg?.pgRoom;
+      const chosenBedIds = autoAssignedPg?.beds.map((b) => b.id) || [];
+      const chosenBedCodes = autoAssignedPg?.beds.map((b) => b.bed_code) || [];
 
       const booking = await createBookingAtomic({
         actor,
@@ -240,9 +348,9 @@ export const BookingPage: React.FC = () => {
         bookingType,
         roomId: bookingType === 'pg' ? null : selectedRoomId,
         roomNumber: bookingType === 'pg' ? null : chosenRoom?.room_number || null,
-        pgRoomId: bookingType === 'pg' ? selectedPgRoomId : null,
+        pgRoomId: bookingType === 'pg' ? chosenPgRoom?.id || null : null,
         pgRoomNumber: bookingType === 'pg' ? chosenPgRoom?.room_number || null : null,
-        pgBedIds: bookingType === 'pg' ? selectedBedIds : [],
+        pgBedIds: bookingType === 'pg' ? chosenBedIds : [],
         pgBedCodes: bookingType === 'pg' ? chosenBedCodes : [],
         pgFullRoom: bookingType === 'pg' ? pgFullRoom : false,
         checkInDate,
@@ -251,10 +359,15 @@ export const BookingPage: React.FC = () => {
         guestsCount,
         extraBedsCount,
         paymentMethod,
-        advancePaid: paymentMethod === 'online' ? 0 : advancePaid,
+        advancePaid: paymentSummary.payableNow,
         paymentReference,
         specialRequests,
-        source: actor.role === 'admin' ? 'admin' : actor.role === 'staff' || actor.role === 'manager' ? 'staff_desk' : 'online',
+        source:
+          actor.role === 'admin'
+            ? 'admin'
+            : actor.role === 'staff' || actor.role === 'manager'
+            ? 'staff_desk'
+            : 'online',
         pricingRules: pricing,
         existingRoomLocks: roomLocks,
         submissionNonce,
@@ -274,17 +387,32 @@ export const BookingPage: React.FC = () => {
     }
   };
 
-  const selectedPgRoom = availability.pgRooms.find((r) => r.id === selectedPgRoomId);
+  const hasNonAcRooms = availability.rooms.some((r) => !r.is_ac);
+  const matchingAvailableCount =
+    roomPreference === 'ac'
+      ? availability.availableAcRooms.length
+      : roomPreference === 'non_ac'
+      ? availability.availableNonAcRooms.length
+      : availability.availableRooms.length;
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-10 sm:px-6 lg:px-8">
-      <div className="mb-8">
-        <p className="text-xs font-semibold uppercase tracking-widest text-[#9A7426] dark:text-[#C59B43]">
-          Live Room &amp; PG Reservation
-        </p>
-        <h1 className="mt-1 font-display text-4xl font-semibold text-stone-950 dark:text-stone-50">
-          Book Your Stay at Blossom Inn Lodge
-        </h1>
+      <div className="mb-8 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <div>
+          <p className="text-xs font-semibold uppercase tracking-widest text-[#9A7426] dark:text-[#C59B43]">
+            Live Room &amp; PG Reservation
+          </p>
+          <h1 className="mt-1 font-display text-4xl font-semibold text-stone-950 dark:text-stone-50">
+            Book Your Stay at Blossom Inn Lodge
+          </h1>
+        </div>
+        <div className="inline-flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300">
+          <Tag className="h-4 w-4 shrink-0" />
+          <span>
+            Coupon <strong className="font-mono-tabular">{DEFAULT_COUPON_CODE}</strong> Applied ·{' '}
+            <strong>{DEFAULT_COUPON_DISCOUNT_PERCENT}% Instant Discount</strong> on Every Booking
+          </span>
+        </div>
       </div>
 
       {!system.seedInitialized && (
@@ -303,25 +431,37 @@ export const BookingPage: React.FC = () => {
               1. Select Branch &amp; Stay Type
             </h2>
             <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
-              {branches.map((b) => (
-                <button
-                  key={b.id}
-                  type="button"
-                  onClick={() => setBranchId(b.id)}
-                  className={`rounded-xl border p-4 text-left transition ${
-                    branchId === b.id
-                      ? 'border-[#C59B43] bg-[#FAF8F5] ring-1 ring-[#C59B43] dark:bg-stone-800/80'
-                      : 'border-stone-200 hover:border-stone-300 dark:border-stone-700'
-                  }`}
-                >
-                  <p className="text-sm font-semibold text-stone-900 dark:text-stone-100">
-                    {b.name}
-                  </p>
-                  <p className="mt-1 text-xs text-stone-500 dark:text-stone-400">
-                    {b.total_standard_rooms} Rooms {b.has_pg ? '· 5 PG Rooms' : ''} · {b.phone}
-                  </p>
-                </button>
-              ))}
+              {branches.map((b) => {
+                const branchAvailableNow = rooms.filter(
+                  (r) =>
+                    r.branch_id === b.id &&
+                    r.is_active &&
+                    r.status !== 'maintenance' &&
+                    r.status !== 'occupied'
+                ).length;
+                return (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => setBranchId(b.id)}
+                    className={`rounded-xl border p-4 text-left transition ${
+                      branchId === b.id
+                        ? 'border-[#C59B43] bg-[#FAF8F5] ring-1 ring-[#C59B43] dark:bg-stone-800/80'
+                        : 'border-stone-200 hover:border-stone-300 dark:border-stone-700'
+                    }`}
+                  >
+                    <p className="text-sm font-semibold text-stone-900 dark:text-stone-100">
+                      {b.name}
+                    </p>
+                    <p className="mt-1 text-xs text-emerald-700 dark:text-emerald-400 font-medium">
+                      {branchAvailableNow} rooms available {b.has_pg ? '· PG Beds Available' : ''}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-stone-500 dark:text-stone-400">
+                      {b.phone}
+                    </p>
+                  </button>
+                );
+              })}
             </div>
 
             <div className="mt-5 flex flex-wrap gap-2">
@@ -421,58 +561,115 @@ export const BookingPage: React.FC = () => {
             </div>
           </div>
 
-          {/* Step 2: Live Room or PG Bed Selection */}
+          {/* Step 2: Live Room Availability Count (Room numbers hidden from customers) */}
           <div className="rounded-2xl border border-stone-200 bg-white p-6 dark:border-stone-800 dark:bg-stone-900">
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-2xl font-semibold">
-                2. {bookingType === 'pg' ? 'Select PG Room & Bed' : 'Choose Available Room'}
+                2. {bookingType === 'pg' ? 'Live PG Availability' : 'Live Room Availability'}
               </h2>
-              <span className="font-mono-tabular text-xs text-emerald-700 dark:text-emerald-400">
-                Real-Time Sync
+              <span className="font-mono-tabular text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                Real-Time Count
               </span>
             </div>
 
             {bookingType !== 'pg' ? (
-              <div className="mt-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4 md:grid-cols-6">
-                {availability.rooms.map((r) => (
-                  <button
-                    key={r.id}
-                    type="button"
-                    disabled={!r.is_available_for_window}
-                    onClick={() => setSelectedRoomId(r.id)}
-                    className={`rounded-lg border px-3 py-2.5 text-center transition ${
-                      selectedRoomId === r.id
-                        ? 'border-[#C59B43] bg-[#171412] text-white dark:bg-[#C59B43] dark:text-stone-950'
-                        : r.is_available_for_window
-                        ? 'border-stone-200 bg-white hover:border-[#C59B43] dark:border-stone-700 dark:bg-stone-950'
-                        : 'cursor-not-allowed border-stone-100 bg-stone-100 text-stone-400 line-through dark:border-stone-800 dark:bg-stone-800/40'
+              <div className="mt-4 space-y-4">
+                <div className="flex flex-col justify-between gap-4 rounded-xl border border-stone-200 bg-[#FAF8F5] p-5 sm:flex-row sm:items-center dark:border-stone-800 dark:bg-stone-950">
+                  <div className="flex items-center gap-3.5">
+                    <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                      <BedDouble className="h-6 w-6" />
+                    </div>
+                    <div>
+                      <p className="font-mono-tabular text-2xl font-bold text-stone-950 dark:text-stone-50">
+                        {matchingAvailableCount}{' '}
+                        <span className="text-sm font-medium text-stone-500 dark:text-stone-400">
+                          of {availability.rooms.length} Rooms Available
+                        </span>
+                      </p>
+                      <p className="text-xs text-stone-600 dark:text-stone-400">
+                        {matchingAvailableCount > 0
+                          ? 'Instant confirmation · Room is allocated privately at reception during check-in.'
+                          : 'No rooms available for the selected dates or room preference.'}
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`self-start rounded-lg px-3 py-1.5 text-xs font-semibold sm:self-center ${
+                      matchingAvailableCount > 0
+                        ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                        : 'bg-red-100 text-red-700 dark:bg-red-950/50 dark:text-red-300'
                     }`}
                   >
-                    <p className="font-mono-tabular text-sm font-semibold">{r.room_number}</p>
-                    <p className="text-[10px] opacity-80">{r.is_ac ? 'AC' : 'Non-AC'}</p>
+                    {matchingAvailableCount > 0 ? 'Available to Book' : 'Sold Out'}
+                  </span>
+                </div>
+
+                {/* Room Category Preference Counts (without exposing room numbers) */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <button
+                    type="button"
+                    onClick={() => setRoomPreference('any')}
+                    className={`rounded-xl border p-3.5 text-left transition ${
+                      roomPreference === 'any'
+                        ? 'border-[#C59B43] bg-[#171412] text-white dark:bg-[#C59B43] dark:text-stone-950'
+                        : 'border-stone-200 hover:border-[#C59B43] dark:border-stone-700'
+                    }`}
+                  >
+                    <p className="text-xs font-semibold">Any Available Room</p>
+                    <p className="mt-1 font-mono-tabular text-sm font-bold">
+                      {availability.availableRooms.length} Available
+                    </p>
                   </button>
-                ))}
+
+                  <button
+                    type="button"
+                    disabled={availability.availableAcRooms.length === 0}
+                    onClick={() => setRoomPreference('ac')}
+                    className={`rounded-xl border p-3.5 text-left transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                      roomPreference === 'ac'
+                        ? 'border-[#C59B43] bg-[#171412] text-white dark:bg-[#C59B43] dark:text-stone-950'
+                        : 'border-stone-200 hover:border-[#C59B43] dark:border-stone-700'
+                    }`}
+                  >
+                    <p className="text-xs font-semibold">AC Room Preference</p>
+                    <p className="mt-1 font-mono-tabular text-sm font-bold">
+                      {availability.availableAcRooms.length} AC Available
+                    </p>
+                  </button>
+
+                  {hasNonAcRooms && (
+                    <button
+                      type="button"
+                      disabled={availability.availableNonAcRooms.length === 0}
+                      onClick={() => setRoomPreference('non_ac')}
+                      className={`rounded-xl border p-3.5 text-left transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                        roomPreference === 'non_ac'
+                          ? 'border-[#C59B43] bg-[#171412] text-white dark:bg-[#C59B43] dark:text-stone-950'
+                          : 'border-stone-200 hover:border-[#C59B43] dark:border-stone-700'
+                      }`}
+                    >
+                      <p className="text-xs font-semibold">Non-AC Room Preference</p>
+                      <p className="mt-1 font-mono-tabular text-sm font-bold">
+                        {availability.availableNonAcRooms.length} Non-AC Available
+                      </p>
+                    </button>
+                  )}
+                </div>
               </div>
             ) : (
               <div className="mt-4 space-y-4">
-                <div className="flex flex-wrap gap-2">
-                  {availability.pgRooms.map((pg) => (
-                    <button
-                      key={pg.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedPgRoomId(pg.id);
-                        setSelectedBedIds([]);
-                      }}
-                      className={`rounded-lg border px-4 py-2 text-xs font-semibold ${
-                        selectedPgRoomId === pg.id
-                          ? 'border-[#C59B43] bg-[#171412] text-white dark:bg-[#C59B43] dark:text-stone-950'
-                          : 'border-stone-300 dark:border-stone-700'
-                      }`}
-                    >
-                      {pg.room_number}
-                    </button>
-                  ))}
+                <div className="flex flex-col justify-between gap-4 rounded-xl border border-stone-200 bg-[#FAF8F5] p-5 sm:flex-row sm:items-center dark:border-stone-800 dark:bg-stone-950">
+                  <div>
+                    <p className="font-mono-tabular text-2xl font-bold text-stone-950 dark:text-stone-50">
+                      {availability.totalAvailablePgBeds}{' '}
+                      <span className="text-sm font-medium text-stone-500 dark:text-stone-400">
+                        PG Beds Available ({availability.totalAvailableFullPgRooms} Full PG Suites)
+                      </span>
+                    </p>
+                    <p className="mt-0.5 text-xs text-stone-600 dark:text-stone-400">
+                      Room &amp; bed allocation is confirmed privately at Nahre reception on arrival.
+                    </p>
+                  </div>
                 </div>
 
                 <label className="flex items-center gap-2 text-xs font-medium text-stone-700 dark:text-stone-300">
@@ -485,31 +682,27 @@ export const BookingPage: React.FC = () => {
                   <span>Book entire PG room (all 3 standard beds)</span>
                 </label>
 
-                {!pgFullRoom && selectedPgRoom && (
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-                    {selectedPgRoom.beds.map((bed) => {
-                      const active = selectedBedIds.includes(bed.id);
-                      return (
+                {!pgFullRoom && (
+                  <div>
+                    <label className="block text-xs font-medium text-stone-700 dark:text-stone-300">
+                      Number of PG Beds Required
+                    </label>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {[1, 2, 3].map((count) => (
                         <button
-                          key={bed.id}
+                          key={count}
                           type="button"
-                          disabled={!bed.is_available_for_window}
-                          onClick={() => toggleBed(bed.id)}
-                          className={`rounded-lg border p-3 text-center text-xs transition ${
-                            active
+                          onClick={() => setPgBedsCount(count)}
+                          className={`rounded-lg border px-4 py-2 text-xs font-semibold transition ${
+                            pgBedsCount === count
                               ? 'border-[#C59B43] bg-[#171412] text-white dark:bg-[#C59B43] dark:text-stone-950'
-                              : bed.is_available_for_window
-                              ? 'border-stone-200 hover:border-[#C59B43] dark:border-stone-700'
-                              : 'cursor-not-allowed bg-stone-100 text-stone-400 line-through dark:bg-stone-800'
+                              : 'border-stone-300 text-stone-700 hover:border-[#C59B43] dark:border-stone-700 dark:text-stone-300'
                           }`}
                         >
-                          <p className="font-semibold">{bed.bed_code}</p>
-                          <p className="mt-0.5 text-[10px]">
-                            {bed.is_extra_bed ? 'Extra Bed' : 'Standard'}
-                          </p>
+                          {count} {count === 1 ? 'PG Bed' : 'PG Beds'}
                         </button>
-                      );
-                    })}
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>
@@ -531,6 +724,7 @@ export const BookingPage: React.FC = () => {
                 </button>
               )}
             </div>
+
             <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
                 <label className="block text-xs font-medium text-stone-700 dark:text-stone-300">
@@ -576,7 +770,13 @@ export const BookingPage: React.FC = () => {
                 </label>
                 <select
                   value={paymentMethod}
-                  onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
+                  onChange={(e) => {
+                    const nextMethod = e.target.value as PaymentMethod;
+                    setPaymentMethod(nextMethod);
+                    if (nextMethod === 'cash') {
+                      setPaymentPlan('pay_at_hotel');
+                    }
+                  }}
                   className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm dark:border-stone-700 dark:bg-stone-950"
                 >
                   <option value="upi">UPI</option>
@@ -610,34 +810,103 @@ export const BookingPage: React.FC = () => {
                   className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm dark:border-stone-700 dark:bg-stone-950"
                 />
               </div>
+
+              {/* Payment Option Selector with Live Remaining Amount Calculation */}
               {paymentMethod !== 'online' && (
-                <>
+                <div className="sm:col-span-2 space-y-4 rounded-xl border border-stone-200 bg-[#FAF8F5] p-4 dark:border-stone-800 dark:bg-stone-950">
                   <div>
-                    <label className="block text-xs font-medium text-stone-700 dark:text-stone-300">
-                      Advance Amount Paid (₹)
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={quote.totalAmount}
-                      value={advancePaid}
-                      onChange={(e) => setAdvancePaid(Number(e.target.value))}
-                      className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm font-mono-tabular dark:border-stone-700 dark:bg-stone-950"
-                    />
+                    <p className="text-xs font-semibold uppercase tracking-wider text-stone-600 dark:text-stone-300">
+                      Choose Payment Option
+                    </p>
+                    <div className="mt-2.5 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                      {[
+                        {
+                          id: 'full' as PaymentPlanOption,
+                          label: 'Pay Full Amount',
+                          sub: `Pay ${formatINR(quote.totalAmount)} · ₹0 Remaining`,
+                        },
+                        {
+                          id: 'partial' as PaymentPlanOption,
+                          label: 'Pay Advance / Partial',
+                          sub: 'Enter advance & see remaining',
+                        },
+                        {
+                          id: 'pay_at_hotel' as PaymentPlanOption,
+                          label: 'Pay at Reception',
+                          sub: `₹0 Now · ${formatINR(quote.totalAmount)} Remaining`,
+                        },
+                      ].map((plan) => (
+                        <button
+                          key={plan.id}
+                          type="button"
+                          onClick={() => setPaymentPlan(plan.id)}
+                          className={`rounded-lg border p-3 text-left transition ${
+                            paymentPlan === plan.id
+                              ? 'border-[#C59B43] bg-[#171412] text-white dark:bg-[#C59B43] dark:text-stone-950'
+                              : 'border-stone-200 bg-white text-stone-800 hover:border-[#C59B43] dark:border-stone-700 dark:bg-stone-900 dark:text-stone-200'
+                          }`}
+                        >
+                          <p className="text-xs font-semibold">{plan.label}</p>
+                          <p className="mt-0.5 text-[11px] opacity-80">{plan.sub}</p>
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-stone-700 dark:text-stone-300">
-                      UPI / OYO / Receipt Reference (Optional)
-                    </label>
-                    <input
-                      type="text"
-                      value={paymentReference}
-                      onChange={(e) => setPaymentReference(e.target.value)}
-                      placeholder="UTR or OYO Booking Ref"
-                      className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm font-mono-tabular dark:border-stone-700 dark:bg-stone-950"
-                    />
+
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    {paymentPlan === 'partial' && (
+                      <div>
+                        <label className="block text-xs font-medium text-stone-700 dark:text-stone-300">
+                          Advance Amount Paying Now (₹)
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={quote.totalAmount}
+                          value={advancePaid}
+                          onChange={(e) => setAdvancePaid(Math.max(0, Number(e.target.value)))}
+                          className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm font-mono-tabular dark:border-stone-700 dark:bg-stone-900"
+                        />
+                      </div>
+                    )}
+                    {paymentPlan !== 'pay_at_hotel' && (
+                      <div className={paymentPlan === 'full' ? 'sm:col-span-2' : ''}>
+                        <label className="block text-xs font-medium text-stone-700 dark:text-stone-300">
+                          UPI / OYO / Receipt Reference (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={paymentReference}
+                          onChange={(e) => setPaymentReference(e.target.value)}
+                          placeholder="UTR or OYO Booking Ref"
+                          className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm font-mono-tabular dark:border-stone-700 dark:bg-stone-900"
+                        />
+                      </div>
+                    )}
                   </div>
-                </>
+
+                  {/* Live Payment Breakdown Strip */}
+                  <div className="grid grid-cols-3 gap-2 border-t border-stone-200 pt-3 text-center dark:border-stone-800">
+                    <div className="rounded-lg bg-white p-2.5 dark:bg-stone-900">
+                      <p className="text-[11px] text-stone-500">Final Total</p>
+                      <p className="font-mono-tabular text-sm font-bold text-stone-900 dark:text-stone-100">
+                        {formatINR(paymentSummary.totalAmount)}
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-white p-2.5 dark:bg-stone-900">
+                      <p className="text-[11px] text-stone-500">Paying Now</p>
+                      <p className="font-mono-tabular text-sm font-bold text-emerald-700 dark:text-emerald-400">
+                        {formatINR(paymentSummary.payableNow)}
+                      </p>
+                    </div>
+                    <div className="rounded-lg bg-white p-2.5 dark:bg-stone-900">
+                      <p className="text-[11px] text-stone-500">Remaining</p>
+                      <p className="font-mono-tabular text-sm font-bold text-[#9A7426] dark:text-[#C59B43]">
+                        {formatINR(paymentSummary.remainingAmount)}
+                      </p>
+                    </div>
+                  </div>
+                </div>
               )}
             </div>
           </div>
@@ -647,6 +916,22 @@ export const BookingPage: React.FC = () => {
         <aside className="lg:col-span-4">
           <div className="sticky top-24 rounded-2xl border border-stone-200 bg-white p-6 space-y-5 dark:border-stone-800 dark:bg-stone-900">
             <h3 className="font-display text-2xl font-semibold">Reservation Summary</h3>
+
+            {/* Always-on 10% Coupon Banner */}
+            <div className="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-xs dark:border-emerald-900/60 dark:bg-emerald-950/30">
+              <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300">
+                <Tag className="h-4 w-4 shrink-0" />
+                <div>
+                  <p className="font-mono-tabular font-bold">{DEFAULT_COUPON_CODE}</p>
+                  <p className="text-[11px] opacity-90">
+                    {quote.discountPercent}% Discount Always Active
+                  </p>
+                </div>
+              </div>
+              <span className="font-mono-tabular font-bold text-emerald-700 dark:text-emerald-300">
+                -{formatINR(quote.discountAmount)}
+              </span>
+            </div>
 
             <div className="space-y-2.5 border-b border-stone-100 pb-4 text-sm dark:border-stone-800">
               <div className="flex justify-between">
@@ -660,24 +945,67 @@ export const BookingPage: React.FC = () => {
                 <span className="font-medium capitalize">{bookingType.replace('_', ' ')}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-stone-500">Base Tariff</span>
-                <span className="font-mono-tabular">{formatINR(quote.unitPrice)}</span>
+                <span className="text-stone-500">Availability</span>
+                <span className="font-mono-tabular font-medium text-emerald-700 dark:text-emerald-400">
+                  {bookingType === 'pg'
+                    ? `${availability.totalAvailablePgBeds} PG Beds Available`
+                    : `${matchingAvailableCount} Rooms Available`}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-stone-500">
+                  Base Tariff
+                  {bookingType === 'full_day'
+                    ? ` (${availability.window.nightsOrUnits} night${
+                        availability.window.nightsOrUnits > 1 ? 's' : ''
+                      })`
+                    : bookingType === 'pg' && !pgFullRoom
+                    ? ` (${pgBedsCount} bed${pgBedsCount > 1 ? 's' : ''})`
+                    : ''}
+                </span>
+                <span className="font-mono-tabular">{formatINR(quote.baseAmount)}</span>
               </div>
               {extraBedsCount > 0 && (
                 <div className="flex justify-between">
-                  <span className="text-stone-500">Extra Bed Charge</span>
-                  <span className="font-mono-tabular">
-                    {extraBedsCount} × {formatINR(quote.extraBedUnitPrice)}
-                  </span>
+                  <span className="text-stone-500">Extra Bed Charge ({extraBedsCount})</span>
+                  <span className="font-mono-tabular">{formatINR(quote.extraBedAmount)}</span>
                 </div>
               )}
+              <div className="flex justify-between border-t border-dashed border-stone-200 pt-2 dark:border-stone-800">
+                <span className="text-stone-500">Subtotal</span>
+                <span className="font-mono-tabular font-medium">
+                  {formatINR(quote.subtotalAmount)}
+                </span>
+              </div>
+              <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+                <span>Coupon Discount ({quote.discountPercent}% OFF)</span>
+                <span className="font-mono-tabular font-semibold">
+                  -{formatINR(quote.discountAmount)}
+                </span>
+              </div>
             </div>
 
-            <div className="flex items-baseline justify-between">
-              <span className="text-sm font-semibold">Total Payable</span>
-              <span className="font-mono-tabular text-2xl font-bold text-[#9A7426] dark:text-[#C59B43]">
-                {formatINR(quote.totalAmount)}
-              </span>
+            <div className="space-y-2.5 text-sm">
+              <div className="flex items-baseline justify-between">
+                <span className="font-semibold">Total Payable</span>
+                <span className="font-mono-tabular text-2xl font-bold text-stone-950 dark:text-stone-50">
+                  {formatINR(paymentSummary.totalAmount)}
+                </span>
+              </div>
+              <div className="flex justify-between text-xs">
+                <span className="text-stone-500">Paying Now ({paymentMethod.toUpperCase()})</span>
+                <span className="font-mono-tabular font-semibold text-emerald-700 dark:text-emerald-400">
+                  {formatINR(paymentSummary.payableNow)}
+                </span>
+              </div>
+              <div className="flex items-baseline justify-between rounded-xl border border-[#C59B43]/40 bg-[#FAF8F5] px-3.5 py-2.5 dark:bg-stone-950">
+                <span className="text-xs font-semibold text-stone-700 dark:text-stone-300">
+                  Remaining Amount
+                </span>
+                <span className="font-mono-tabular text-lg font-bold text-[#9A7426] dark:text-[#C59B43]">
+                  {formatINR(paymentSummary.remainingAmount)}
+                </span>
+              </div>
             </div>
 
             {error && (
@@ -746,6 +1074,11 @@ export const PaymentPage: React.FC = () => {
     );
   }
 
+  const clampedPayAmount = Math.max(0, Math.min(liveBooking.remaining_amount, Number(amount) || 0));
+  const remainingAfterThisPayment = Number(
+    Math.max(0, liveBooking.remaining_amount - clampedPayAmount).toFixed(2)
+  );
+
   const handleRecordPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     setProcessing(true);
@@ -755,7 +1088,7 @@ export const PaymentPage: React.FC = () => {
       if (!actor) actor = await signInWithGoogle();
       await recordPaymentAtomic({
         booking: liveBooking,
-        amount,
+        amount: clampedPayAmount,
         method,
         referenceNo,
         actor,
@@ -786,20 +1119,37 @@ export const PaymentPage: React.FC = () => {
         </div>
 
         <div className="space-y-2 border-y border-stone-100 py-4 text-sm dark:border-stone-800">
+          {liveBooking.subtotal_amount !== undefined && (
+            <div className="flex justify-between">
+              <span className="text-stone-500">Subtotal</span>
+              <span className="font-mono-tabular">{formatINR(liveBooking.subtotal_amount)}</span>
+            </div>
+          )}
+          {liveBooking.discount_amount !== undefined && liveBooking.discount_amount > 0 && (
+            <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+              <span>
+                Coupon {liveBooking.coupon_code || DEFAULT_COUPON_CODE} (
+                {liveBooking.discount_percent || DEFAULT_COUPON_DISCOUNT_PERCENT}% OFF)
+              </span>
+              <span className="font-mono-tabular font-semibold">
+                -{formatINR(liveBooking.discount_amount)}
+              </span>
+            </div>
+          )}
           <div className="flex justify-between">
-            <span className="text-stone-500">Total Amount</span>
+            <span className="text-stone-500">Total Payable</span>
             <span className="font-mono-tabular font-semibold">
               {formatINR(liveBooking.total_amount)}
             </span>
           </div>
           <div className="flex justify-between">
-            <span className="text-stone-500">Paid Amount</span>
-            <span className="font-mono-tabular font-semibold">
+            <span className="text-stone-500">Paid So Far</span>
+            <span className="font-mono-tabular font-semibold text-emerald-700 dark:text-emerald-400">
               {formatINR(liveBooking.paid_amount)}
             </span>
           </div>
           <div className="flex justify-between text-base font-bold">
-            <span>Remaining Balance</span>
+            <span>Current Remaining Balance</span>
             <span className="font-mono-tabular text-[#9A7426] dark:text-[#C59B43]">
               {formatINR(liveBooking.remaining_amount)}
             </span>
@@ -822,7 +1172,7 @@ export const PaymentPage: React.FC = () => {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium">Amount (₹)</label>
+              <label className="block text-xs font-medium">Paying Now (₹)</label>
               <input
                 required
                 type="number"
@@ -832,6 +1182,14 @@ export const PaymentPage: React.FC = () => {
                 onChange={(e) => setAmount(Number(e.target.value))}
                 className="mt-1 w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm font-mono-tabular dark:border-stone-700 dark:bg-stone-950"
               />
+            </div>
+            <div className="sm:col-span-2 flex items-center justify-between rounded-xl border border-[#C59B43]/40 bg-[#FAF8F5] px-4 py-3 text-sm dark:bg-stone-950">
+              <span className="font-medium text-stone-700 dark:text-stone-300">
+                Remaining Balance After This Payment
+              </span>
+              <span className="font-mono-tabular text-base font-bold text-[#9A7426] dark:text-[#C59B43]">
+                {formatINR(remainingAfterThisPayment)}
+              </span>
             </div>
             <div className="sm:col-span-2">
               <label className="block text-xs font-medium">
@@ -878,7 +1236,7 @@ export const PaymentPage: React.FC = () => {
 };
 
 export const ConfirmationPage: React.FC = () => {
-  const { activeBooking, bookings, branches, navigate } = useApp();
+  const { activeBooking, bookings, branches, user, navigate } = useApp();
   const booking =
     (activeBooking && bookings.find((b) => b.id === activeBooking.id)) || activeBooking;
 
@@ -900,12 +1258,24 @@ export const ConfirmationPage: React.FC = () => {
   }
 
   const branch = branches.find((b) => b.id === booking.branch_id);
-  const waMessage = `Blossom Inn Lodge Confirmation\nBooking ID: ${booking.booking_code}\nBranch: ${branch?.name}\nRoom/Bed: ${
-    booking.room_number ||
-    `${booking.pg_room_number} (${booking.pg_bed_codes?.join(', ')})`
-  }\nCheck-in: ${new Date(booking.check_in_at).toLocaleString()}\nTotal: ${formatINR(
-    booking.total_amount
-  )}`;
+  const canViewRoomNumber =
+    user?.role === 'admin' || user?.role === 'manager' || user?.role === 'staff';
+
+  const allocationLabel = canViewRoomNumber
+    ? booking.room_number
+      ? `Room ${booking.room_number}`
+      : `${booking.pg_room_number} · ${booking.pg_bed_codes?.join(', ')}`
+    : booking.booking_type === 'pg'
+    ? `PG Stay (${booking.pg_bed_ids?.length || 1} Bed${
+        (booking.pg_bed_ids?.length || 1) > 1 ? 's' : ''
+      } · Assigned at Reception)`
+    : `${booking.rooms_count} Room Reserved (Assigned at Reception)`;
+
+  const waMessage = `Blossom Inn Lodge Confirmation\nBooking ID: ${booking.booking_code}\nBranch: ${branch?.name}\nStay: ${allocationLabel}\nCheck-in: ${new Date(
+    booking.check_in_at
+  ).toLocaleString()}\nTotal: ${formatINR(booking.total_amount)}\nPaid: ${formatINR(
+    booking.paid_amount
+  )}\nRemaining: ${formatINR(booking.remaining_amount)}`;
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-12 sm:px-6">
@@ -948,12 +1318,8 @@ export const ConfirmationPage: React.FC = () => {
             <p className="font-semibold">{branch?.name}</p>
           </div>
           <div>
-            <p className="text-xs text-stone-500">Allocation</p>
-            <p className="font-mono-tabular font-semibold">
-              {booking.room_number
-                ? `Room ${booking.room_number}`
-                : `${booking.pg_room_number} · ${booking.pg_bed_codes?.join(', ')}`}
-            </p>
+            <p className="text-xs text-stone-500">Room Allocation</p>
+            <p className="font-semibold">{allocationLabel}</p>
           </div>
           <div>
             <p className="text-xs text-stone-500">Stay Type</p>
@@ -973,18 +1339,45 @@ export const ConfirmationPage: React.FC = () => {
               {new Date(booking.check_out_at).toLocaleString()}
             </p>
           </div>
-          <div>
-            <p className="text-xs text-stone-500">Total Amount (Locked Rate)</p>
-            <p className="font-mono-tabular text-lg font-bold">
-              {formatINR(booking.total_amount)}
-            </p>
+        </div>
+
+        {/* Complete Financial Breakdown */}
+        <div className="rounded-xl border border-stone-200 bg-[#FAF8F5] p-4 space-y-2 text-sm dark:border-stone-800 dark:bg-stone-950">
+          {booking.subtotal_amount !== undefined && (
+            <div className="flex justify-between">
+              <span className="text-stone-500">Subtotal</span>
+              <span className="font-mono-tabular">{formatINR(booking.subtotal_amount)}</span>
+            </div>
+          )}
+          {booking.discount_amount !== undefined && booking.discount_amount > 0 && (
+            <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+              <span>
+                Coupon {booking.coupon_code || DEFAULT_COUPON_CODE} (
+                {booking.discount_percent || DEFAULT_COUPON_DISCOUNT_PERCENT}% OFF)
+              </span>
+              <span className="font-mono-tabular font-semibold">
+                -{formatINR(booking.discount_amount)}
+              </span>
+            </div>
+          )}
+          <div className="flex justify-between font-semibold">
+            <span>Total Payable</span>
+            <span className="font-mono-tabular">{formatINR(booking.total_amount)}</span>
           </div>
-          <div>
-            <p className="text-xs text-stone-500">Payment Status</p>
-            <p className="font-semibold capitalize">
-              {booking.payment_status.replace('_', ' ')} · Paid{' '}
-              {formatINR(booking.paid_amount)} ({booking.payment_method.toUpperCase()})
-            </p>
+          <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+            <span>
+              Paid ({booking.payment_method.toUpperCase()} ·{' '}
+              {booking.payment_status.replace('_', ' ')})
+            </span>
+            <span className="font-mono-tabular font-semibold">
+              {formatINR(booking.paid_amount)}
+            </span>
+          </div>
+          <div className="flex justify-between border-t border-stone-200 pt-2 text-base font-bold dark:border-stone-800">
+            <span>Remaining Balance</span>
+            <span className="font-mono-tabular text-[#9A7426] dark:text-[#C59B43]">
+              {formatINR(booking.remaining_amount)}
+            </span>
           </div>
         </div>
 

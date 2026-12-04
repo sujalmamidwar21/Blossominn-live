@@ -141,6 +141,10 @@ export interface Booking {
   extra_beds_count: number;
   unit_price: number;
   extra_bed_unit_price: number;
+  subtotal_amount?: number;
+  coupon_code?: string | null;
+  discount_percent?: number;
+  discount_amount?: number;
   total_amount: number;
   paid_amount: number;
   remaining_amount: number;

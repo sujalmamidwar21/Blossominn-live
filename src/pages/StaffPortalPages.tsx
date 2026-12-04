@@ -380,7 +380,12 @@ export const StaffDashboardPage: React.FC = () => {
         extraBedsCount: form.extra_beds_count,
       });
     } catch {
-      return { totalAmount: 0 };
+      return {
+        subtotalAmount: 0,
+        discountPercent: 10,
+        discountAmount: 0,
+        totalAmount: 0,
+      };
     }
   }, [branchPricing, form]);
 
@@ -1211,10 +1216,15 @@ export const StaffDashboardPage: React.FC = () => {
               </select>
             </div>
             <div>
-              <label className="block text-xs font-medium">Total Tariff</label>
-              <p className="mt-2 font-mono-tabular text-lg font-bold text-[#9A7426] dark:text-[#C59B43]">
+              <label className="block text-xs font-medium">Total Tariff (10% Coupon Applied)</label>
+              <p className="mt-1.5 font-mono-tabular text-lg font-bold text-[#9A7426] dark:text-[#C59B43]">
                 {formatINR(quote.totalAmount)}
               </p>
+              {quote.discountAmount > 0 && (
+                <p className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                  BLOSSOM10: -{formatINR(quote.discountAmount)} ({quote.discountPercent}% OFF)
+                </p>
+              )}
             </div>
             <div>
               <label className="block text-xs font-medium">Advance Collected (₹)</label>

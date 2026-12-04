@@ -38,7 +38,7 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerified() && request.auth.token.email == 'mamidwarsir22@gmail.com';
+      return isVerified() && request.auth.token.email in ['sujalmamidwar19@gmail.com', 'mamidwarsir22@gmail.com'];
     }
 
     function hasAdminMarker() {
@@ -231,6 +231,7 @@ service cloud.firestore {
           'customer_short_name', 'customer_mobile', 'booking_type', 'room_id', 'room_number',
           'pg_room_id', 'pg_room_number', 'pg_bed_ids', 'pg_bed_codes', 'check_in_at', 'check_out_at',
           'guests_count', 'rooms_count', 'extra_beds_count', 'unit_price', 'extra_bed_unit_price',
+          'subtotal_amount', 'coupon_code', 'discount_percent', 'discount_amount',
           'total_amount', 'paid_amount', 'remaining_amount', 'payment_method', 'payment_status',
           'status', 'check_in_status', 'check_out_status', 'special_requests', 'staff_notes',
           'source', 'created_by', 'staff_name', 'lock_id', 'createdAt', 'updatedAt'
@@ -257,6 +258,10 @@ service cloud.firestore {
         && data.extra_beds_count is number && data.extra_beds_count >= 0 && data.extra_beds_count <= 5
         && data.unit_price is number && data.unit_price >= 0 && data.unit_price <= 200000
         && data.extra_bed_unit_price is number && data.extra_bed_unit_price >= 0 && data.extra_bed_unit_price <= 50000
+        && (!('subtotal_amount' in data) || (data.subtotal_amount is number && data.subtotal_amount >= 0 && data.subtotal_amount <= 1000000))
+        && isValidOptionalString(data, 'coupon_code', 40)
+        && (!('discount_percent' in data) || (data.discount_percent is number && data.discount_percent >= 0 && data.discount_percent <= 100))
+        && (!('discount_amount' in data) || (data.discount_amount is number && data.discount_amount >= 0 && data.discount_amount <= 1000000))
         && data.total_amount is number && data.total_amount >= 0 && data.total_amount <= 1000000
         && data.paid_amount is number && data.paid_amount >= 0 && data.paid_amount <= data.total_amount + 1
         && data.remaining_amount is number && data.remaining_amount >= 0 && data.remaining_amount <= 1000000
@@ -795,12 +800,13 @@ service cloud.firestore {
                 incoming().check_out_status == 'checked_out' &&
                 incoming().diff(existing()).affectedKeys().hasOnly(['status', 'check_out_status', 'updatedAt'])
               ) ||
-              // Action 3: Staff/Manager Payment Settlement Update
+              // Action 3: Staff/Manager or Booking Owner Payment Settlement Update
               (
-                canAccessBranch(existing().branch_id) &&
+                (canAccessBranch(existing().branch_id) || existing().customer_uid == request.auth.uid) &&
                 incoming().paid_amount >= existing().paid_amount &&
                 incoming().paid_amount <= existing().total_amount &&
-                incoming().remaining_amount == existing().total_amount - incoming().paid_amount &&
+                incoming().remaining_amount >= existing().total_amount - incoming().paid_amount - 0.02 &&
+                incoming().remaining_amount <= existing().total_amount - incoming().paid_amount + 0.02 &&
                 incoming().diff(existing()).affectedKeys().hasOnly(['paid_amount', 'remaining_amount', 'payment_status', 'payment_method', 'updatedAt'])
               ) ||
               // Action 4: Customer Online Cancellation (only before check-in)

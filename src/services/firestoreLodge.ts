@@ -61,7 +61,11 @@ import {
   toShortCustomerName,
 } from '../utils/bookingRules';
 
-export const BOOTSTRAPPED_ADMIN_EMAIL = 'mamidwarsir22@gmail.com';
+export const BOOTSTRAPPED_ADMIN_EMAIL = 'sujalmamidwar19@gmail.com';
+export const BOOTSTRAPPED_ADMIN_EMAILS = [
+  'sujalmamidwar19@gmail.com',
+  'mamidwarsir22@gmail.com',
+];
 
 export const DEFAULT_SITE_SETTINGS: SiteSettings = {
   brandName: 'Blossom Inn Lodge',
@@ -543,7 +547,7 @@ export async function resolveOrProvisionUserProfile(
     const email = clampString(fbUser.email || '', 160).toLowerCase();
     const displayName = clampString(fbUser.displayName || email.split('@')[0] || 'Guest', 120);
     const isBootstrappedAdmin =
-      fbUser.emailVerified && email === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase();
+      fbUser.emailVerified && BOOTSTRAPPED_ADMIN_EMAILS.includes(email);
 
     const userRef = doc(db, 'users', uid);
     let existingProfileSnap;
@@ -980,6 +984,13 @@ export function subscribeRoleOperations(
     extra_beds_count: Number(x.extra_beds_count || 0),
     unit_price: Number(x.unit_price || 0),
     extra_bed_unit_price: Number(x.extra_bed_unit_price || 0),
+    subtotal_amount:
+      x.subtotal_amount !== undefined ? Number(x.subtotal_amount) : undefined,
+    coupon_code: (x.coupon_code as string) || null,
+    discount_percent:
+      x.discount_percent !== undefined ? Number(x.discount_percent) : undefined,
+    discount_amount:
+      x.discount_amount !== undefined ? Number(x.discount_amount) : undefined,
     total_amount: Number(x.total_amount || 0),
     paid_amount: Number(x.paid_amount || 0),
     remaining_amount: Number(x.remaining_amount || 0),
@@ -1476,6 +1487,9 @@ export async function createBookingAtomic(params: {
     extra_beds_count: Math.max(0, Math.min(5, Number(extraBedsCount || 0))),
     unit_price: quote.unitPrice,
     extra_bed_unit_price: quote.extraBedUnitPrice,
+    subtotal_amount: quote.subtotalAmount,
+    discount_percent: quote.discountPercent,
+    discount_amount: quote.discountAmount,
     total_amount: quote.totalAmount,
     paid_amount: cleanAdvance,
     remaining_amount: remainingAmount,
@@ -1491,6 +1505,9 @@ export async function createBookingAtomic(params: {
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
   };
+  if (quote.couponCode) {
+    bookingPayload.coupon_code = clampString(quote.couponCode, 40);
+  }
   if (bookingType !== 'pg' && roomId) {
     bookingPayload.room_id = sanitizeFirestoreId(roomId);
     if (roomNumber) bookingPayload.room_number = clampString(roomNumber, 20);
@@ -1606,6 +1623,10 @@ export async function createBookingAtomic(params: {
     extra_beds_count: extraBedsCount,
     unit_price: quote.unitPrice,
     extra_bed_unit_price: quote.extraBedUnitPrice,
+    subtotal_amount: quote.subtotalAmount,
+    coupon_code: quote.couponCode,
+    discount_percent: quote.discountPercent,
+    discount_amount: quote.discountAmount,
     total_amount: quote.totalAmount,
     paid_amount: cleanAdvance,
     remaining_amount: remainingAmount,

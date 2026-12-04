@@ -2,11 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   BRANCH_ROOM_CAPACITIES,
+  DEFAULT_COUPON_CODE,
+  DEFAULT_COUPON_DISCOUNT_PERCENT,
   aggregateDailyReport,
   buildPaymentIdempotencyKey,
   buildRoomLockId,
   calculateBookingQuote,
   calculateFinancialSummary,
+  calculatePaymentBreakdown,
   computeStayWindow,
   doTimeRangesOverlap,
   hasRoomLockCollision,
@@ -107,14 +110,18 @@ test('three-hour booking computes exact 3h window and full-day enforces 12pm to 
   assert.equal(fullDay.nightsOrUnits, 2);
 });
 
-test('booking quote calculates full day, 3-hour, and PG beds with extra bed charges', () => {
+test('booking quote always applies 10% coupon discount across full day, 3-hour, and PG stays', () => {
   const full = calculateBookingQuote({
     bookingType: 'full_day',
     pricingRules: dhankawadiPricing,
     nightsOrUnits: 2,
     extraBedsCount: 1,
   });
-  assert.equal(full.totalAmount, 2 * 1200 + 2 * 300);
+  assert.equal(full.subtotalAmount, 3000);
+  assert.equal(full.couponCode, DEFAULT_COUPON_CODE);
+  assert.equal(full.discountPercent, DEFAULT_COUPON_DISCOUNT_PERCENT);
+  assert.equal(full.discountAmount, 300);
+  assert.equal(full.totalAmount, 2700);
 
   const shortStay = calculateBookingQuote({
     bookingType: 'three_hour',
@@ -122,7 +129,9 @@ test('booking quote calculates full day, 3-hour, and PG beds with extra bed char
     nightsOrUnits: 1,
     extraBedsCount: 0,
   });
-  assert.equal(shortStay.totalAmount, 650);
+  assert.equal(shortStay.subtotalAmount, 650);
+  assert.equal(shortStay.discountAmount, 65);
+  assert.equal(shortStay.totalAmount, 585);
 
   const pg = calculateBookingQuote({
     bookingType: 'pg',
@@ -131,7 +140,37 @@ test('booking quote calculates full day, 3-hour, and PG beds with extra bed char
     selectedBedsCount: 2,
     extraBedsCount: 1,
   });
-  assert.equal(pg.totalAmount, 2 * 4500 + 3500);
+  assert.equal(pg.subtotalAmount, 12500);
+  assert.equal(pg.discountAmount, 1250);
+  assert.equal(pg.totalAmount, 11250);
+});
+
+test('payment breakdown calculates payable-now and remaining amount for full, partial, and pay-at-hotel options', () => {
+  const fullPay = calculatePaymentBreakdown({
+    totalAmount: 2700,
+    paymentPlan: 'full',
+  });
+  assert.equal(fullPay.payableNow, 2700);
+  assert.equal(fullPay.remainingAmount, 0);
+  assert.equal(fullPay.paymentStatus, 'paid');
+
+  const partialPay = calculatePaymentBreakdown({
+    totalAmount: 2700,
+    paymentPlan: 'partial',
+    customAdvance: 1000,
+  });
+  assert.equal(partialPay.payableNow, 1000);
+  assert.equal(partialPay.remainingAmount, 1700);
+  assert.equal(partialPay.paymentStatus, 'partially_paid');
+
+  const payAtHotel = calculatePaymentBreakdown({
+    totalAmount: 2700,
+    paymentPlan: 'pay_at_hotel',
+    customAdvance: 500,
+  });
+  assert.equal(payAtHotel.payableNow, 0);
+  assert.equal(payAtHotel.remainingAmount, 2700);
+  assert.equal(payAtHotel.paymentStatus, 'pending');
 });
 
 test('room and PG bed availability blocks overlapping confirmed bookings and allows cancelled ones', () => {

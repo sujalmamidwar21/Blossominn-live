@@ -95,9 +95,33 @@ export function computeStayWindow(params: {
   };
 }
 
+export const DEFAULT_COUPON_CODE = 'BLOSSOM10';
+export const DEFAULT_COUPON_DISCOUNT_PERCENT = 10;
+
+export type PaymentPlanOption = 'full' | 'partial' | 'pay_at_hotel';
+
+export interface BookingQuote {
+  unitPrice: number;
+  extraBedUnitPrice: number;
+  baseAmount: number;
+  extraBedAmount: number;
+  subtotalAmount: number;
+  couponCode: string | null;
+  discountPercent: number;
+  discountAmount: number;
+  totalAmount: number;
+}
+
+export interface PaymentBreakdown {
+  totalAmount: number;
+  payableNow: number;
+  remainingAmount: number;
+  paymentStatus: 'pending' | 'partially_paid' | 'paid';
+}
+
 /**
- * Calculates total booking amount using branch-specific Admin-configured pricing.
- * Always rounds currency to 2 decimal places.
+ * Calculates booking quote using branch-specific Admin-configured pricing.
+ * Always applies the 10% Blossom Inn coupon discount by default.
  */
 export function calculateBookingQuote(params: {
   bookingType: BookingType;
@@ -106,11 +130,9 @@ export function calculateBookingQuote(params: {
   selectedBedsCount?: number;
   extraBedsCount?: number;
   pgFullRoom?: boolean;
-}): {
-  unitPrice: number;
-  extraBedUnitPrice: number;
-  totalAmount: number;
-} {
+  discountPercent?: number;
+  couponCode?: string | null;
+}): BookingQuote {
   const {
     bookingType,
     pricingRules,
@@ -118,11 +140,37 @@ export function calculateBookingQuote(params: {
     selectedBedsCount = 1,
     extraBedsCount = 0,
     pgFullRoom = false,
+    discountPercent = DEFAULT_COUPON_DISCOUNT_PERCENT,
+    couponCode = DEFAULT_COUPON_CODE,
   } = params;
 
   const findPrice = (cat: PricingRule['category']): number => {
     const rule = pricingRules.find((r) => r.category === cat);
     return rule ? Number(rule.amount) : 0;
+  };
+
+  const safeDiscountPercent = Math.max(0, Math.min(100, Number(discountPercent) || 0));
+
+  const finalize = (
+    unitPrice: number,
+    extraBedUnitPrice: number,
+    baseAmount: number,
+    extraBedAmount: number
+  ): BookingQuote => {
+    const subtotalAmount = Number((baseAmount + extraBedAmount).toFixed(2));
+    const discountAmount = Number(((subtotalAmount * safeDiscountPercent) / 100).toFixed(2));
+    const totalAmount = Number(Math.max(0, subtotalAmount - discountAmount).toFixed(2));
+    return {
+      unitPrice,
+      extraBedUnitPrice,
+      baseAmount: Number(baseAmount.toFixed(2)),
+      extraBedAmount: Number(extraBedAmount.toFixed(2)),
+      subtotalAmount,
+      couponCode: safeDiscountPercent > 0 ? couponCode || DEFAULT_COUPON_CODE : null,
+      discountPercent: safeDiscountPercent,
+      discountAmount,
+      totalAmount,
+    };
   };
 
   if (bookingType === 'three_hour') {
@@ -132,36 +180,60 @@ export function calculateBookingQuote(params: {
     }
     const unitPrice = findPrice('standard_three_hour');
     const extraBedUnitPrice = findPrice('extra_bed');
-    const totalAmount = Number(
-      (unitPrice + Math.max(0, extraBedsCount) * extraBedUnitPrice).toFixed(2)
-    );
-    return { unitPrice, extraBedUnitPrice, totalAmount };
+    const baseAmount = unitPrice;
+    const extraBedAmount = Math.max(0, extraBedsCount) * extraBedUnitPrice;
+    return finalize(unitPrice, extraBedUnitPrice, baseAmount, extraBedAmount);
   }
 
   if (bookingType === 'pg') {
     const unitPrice = pgFullRoom ? findPrice('pg_room') : findPrice('pg_bed');
     const extraBedUnitPrice = findPrice('pg_extra_bed');
     const baseUnits = pgFullRoom ? 1 : Math.max(1, selectedBedsCount);
-    const totalAmount = Number(
-      (
-        unitPrice * baseUnits +
-        Math.max(0, extraBedsCount) * extraBedUnitPrice
-      ).toFixed(2)
-    );
-    return { unitPrice, extraBedUnitPrice, totalAmount };
+    const baseAmount = unitPrice * baseUnits;
+    const extraBedAmount = Math.max(0, extraBedsCount) * extraBedUnitPrice;
+    return finalize(unitPrice, extraBedUnitPrice, baseAmount, extraBedAmount);
   }
 
   // full_day
   const unitPrice = findPrice('standard_full_day');
   const extraBedUnitPrice = findPrice('extra_bed');
   const nights = Math.max(1, nightsOrUnits);
-  const totalAmount = Number(
-    (
-      unitPrice * nights +
-      Math.max(0, extraBedsCount) * extraBedUnitPrice * nights
-    ).toFixed(2)
-  );
-  return { unitPrice, extraBedUnitPrice, totalAmount };
+  const baseAmount = unitPrice * nights;
+  const extraBedAmount = Math.max(0, extraBedsCount) * extraBedUnitPrice * nights;
+  return finalize(unitPrice, extraBedUnitPrice, baseAmount, extraBedAmount);
+}
+
+/**
+ * Computes payable-now and remaining balance based on payment option and method.
+ */
+export function calculatePaymentBreakdown(params: {
+  totalAmount: number;
+  paymentPlan: PaymentPlanOption;
+  customAdvance?: number;
+  isPostConfirmSettlement?: boolean;
+}): PaymentBreakdown {
+  const safeTotal = Number(Math.max(0, Number(params.totalAmount) || 0).toFixed(2));
+  let rawPaid = 0;
+
+  if (params.isPostConfirmSettlement || params.paymentPlan === 'pay_at_hotel') {
+    rawPaid = 0;
+  } else if (params.paymentPlan === 'full') {
+    rawPaid = safeTotal;
+  } else {
+    rawPaid = Math.max(0, Math.min(safeTotal, Number(params.customAdvance) || 0));
+  }
+
+  const payableNow = Number(rawPaid.toFixed(2));
+  const remainingAmount = Number(Math.max(0, safeTotal - payableNow).toFixed(2));
+  const paymentStatus: PaymentBreakdown['paymentStatus'] =
+    payableNow <= 0 ? 'pending' : remainingAmount <= 0.01 ? 'paid' : 'partially_paid';
+
+  return {
+    totalAmount: safeTotal,
+    payableNow,
+    remainingAmount,
+    paymentStatus,
+  };
 }
 
 export function isRoomAvailableForWindow(
